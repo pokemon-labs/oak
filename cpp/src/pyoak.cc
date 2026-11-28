@@ -97,8 +97,8 @@ const auto solve_bimatrix(py::array_t<float> p1_payoffs,
   std::vector<float> nash1(m);
   std::vector<float> nash2(n);
   const float value = Nash::solve_general_sum(
-      m, n, p1.data(), p2.data(), discretize_factor, nash1.data(),
-      nash2.data(), Nash::parse_mode(mode));
+      m, n, p1.data(), p2.data(), discretize_factor, nash1.data(), nash2.data(),
+      Nash::parse_mode(mode));
   auto s1 = py::array_t<float>(std::vector<ssize_t>{m});
   auto s2 = py::array_t<float>(std::vector<ssize_t>{n});
   for (int i = 0; i < m; ++i) {

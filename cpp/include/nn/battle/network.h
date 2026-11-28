@@ -226,6 +226,10 @@ inline auto visit_quantized_network(int in, int hidden, int value_hidden,
   case 768:
     return Impl::visit_network_1<768>(hidden, value_hidden, policy_hidden, F,
                                       std::move(network));
+  case 1536:
+    // active 102, pokemon 61, moves 50.
+    return Impl::visit_network_1<1536>(hidden, value_hidden, policy_hidden, F,
+                                       std::move(network));
   default:
     return Impl::invalid("Side dim: " + std::to_string(in));
   }

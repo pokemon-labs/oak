@@ -35,7 +35,7 @@ struct TeamBuildingArgs : public argparse::Args {
     std::optional<std::string> &A##matrix_ucb = kwarg(                         \
         B "matrix-ucb",                                                        \
         "MatrixUCB C-INTERVAL-GROW(-OLD_WEIGHT(-DISCRETIZE(-SOLVER))). The "   \
-        "UCB Matrix "                                                        \
+        "UCB Matrix "                                                          \
         "is solved "                                                           \
         "iff "                                                                 \
         "(total_visits + 1) \% INTERVAL == 0, otherwise the network "          \

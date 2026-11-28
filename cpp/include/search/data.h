@@ -445,8 +445,8 @@ inline MatrixUCB matrix_ucb(const Bandit &params, const std::string &s) {
   if (split.size() > 5) {
     solver = Nash::parse_matrix_ucb_solver(split[5]);
   }
-  return MatrixUCB{params,          c,          interval, grow,
-                   discretize_factor, old_weight, solver};
+  return MatrixUCB{params,     c,     interval, grow, discretize_factor,
+                   old_weight, solver};
 }
 
 inline Heap heap(const Bandit &bandit) {
