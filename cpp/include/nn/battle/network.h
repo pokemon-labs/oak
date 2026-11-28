@@ -357,7 +357,12 @@ void rewrite_side_embedding(T *embedding, const PKMN::Side &side,
   };
   const auto write_hp = [](auto &embedding, const auto &pokemon) {
     if constexpr (rewrite_hp) {
-      embedding[0] = (float)pokemon.hp / pokemon.stats.hp;
+      const float hp = (float)pokemon.hp / pokemon.stats.hp;
+      if constexpr (std::is_integral_v<T>) {
+        embedding[0] = static_cast<T>(127 * hp);
+      } else {
+        embedding[0] = hp;
+      }
       ++embedding;
     }
   };
@@ -430,7 +435,12 @@ T *write_side_embedding(T *embedding, const PKMN::Side &side,
   };
   const auto write_hp = [&embedding](const auto &pokemon) {
     if constexpr (rewrite_hp) {
-      embedding[0] = (float)pokemon.hp / pokemon.stats.hp;
+      const float hp = (float)pokemon.hp / pokemon.stats.hp;
+      if constexpr (std::is_integral_v<T>) {
+        embedding[0] = static_cast<T>(127 * hp);
+      } else {
+        embedding[0] = hp;
+      }
       ++embedding;
     }
   };
