@@ -8,6 +8,8 @@
 #include <nn/ffn.h>
 #include <util/random.h>
 
+#include <cmath>
+
 namespace NN::Battle {
 
 enum class Embedding_ {
@@ -68,8 +70,9 @@ struct NetworkBase {
         const auto dim = net.layer<1>().out_dim;
         temp.reserve(dim);
         net.propagate<activation, activation>(input, indices, temp.data(), n);
-        std::transform(temp.begin(), temp.begin() + dim, embedding,
-                       [](const auto f) { return static_cast<T>(127 * f); });
+        std::transform(
+            temp.begin(), temp.begin() + dim, embedding,
+            [](const auto f) { return static_cast<T>(std::lround(127 * f)); });
       } else {
         net.propagate<activation, activation>(input, indices, embedding, n);
       }
@@ -380,7 +383,7 @@ void rewrite_side_embedding(T *embedding, const PKMN::Side &side,
     if constexpr (rewrite_hp) {
       const float hp = (float)pokemon.hp / pokemon.stats.hp;
       if constexpr (std::is_integral_v<T>) {
-        embedding[0] = static_cast<T>(127 * hp);
+        embedding[0] = static_cast<T>(std::lround(127 * hp));
       } else {
         embedding[0] = hp;
       }
@@ -458,7 +461,7 @@ T *write_side_embedding(T *embedding, const PKMN::Side &side,
     if constexpr (rewrite_hp) {
       const float hp = (float)pokemon.hp / pokemon.stats.hp;
       if constexpr (std::is_integral_v<T>) {
-        embedding[0] = static_cast<T>(127 * hp);
+        embedding[0] = static_cast<T>(std::lround(127 * hp));
       } else {
         embedding[0] = hp;
       }

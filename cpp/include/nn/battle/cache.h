@@ -7,6 +7,7 @@
 #include <nn/battle/network.h>
 #include <nn/ffn.h>
 
+#include <cmath>
 #include <map>
 #include <memory>
 
@@ -184,16 +185,18 @@ inline auto quantize_cache(const SideCache<float> &cache, uint32_t pokemon_dim,
         continue;
       }
       dest[i] = std::make_unique<uint8_t[]>(dim);
-      std::transform(src[i].get(), src[i].get() + dim, dest[i].get(),
-                     [](float x) { return static_cast<uint8_t>(x * 127); });
+      std::transform(
+          src[i].get(), src[i].get() + dim, dest[i].get(),
+          [](float x) { return static_cast<uint8_t>(std::lround(x * 127)); });
     }
   };
 
   const auto copy_map = [](const auto &src, auto &dest, auto dim) {
     for (const auto &[key, embedding] : src) {
       auto quantized = std::make_unique<uint8_t[]>(dim);
-      std::transform(embedding.get(), embedding.get() + dim, quantized.get(),
-                     [](float x) { return static_cast<uint8_t>(x * 127); });
+      std::transform(
+          embedding.get(), embedding.get() + dim, quantized.get(),
+          [](float x) { return static_cast<uint8_t>(std::lround(x * 127)); });
       dest.emplace(key, std::move(quantized));
     }
   };

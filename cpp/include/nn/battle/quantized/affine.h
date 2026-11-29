@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 
@@ -39,7 +41,12 @@ public:
     return get_weight_index_scrambled(i);
   }
 
-  void try_copy_parameters(const auto &affine) {
+  // Weights and biases are rounded to nearest, not truncated. A layer whose
+  // output goes through a ClippedReLU (>> WeightScaleBits, which floors) gets
+  // half a step added to its biases so the shift rounds to nearest too.
+  // Weights are clamped to +-127/64: --discrete clamps to [-2, 2] and 2 * 64
+  // does not fit in int8.
+  void try_copy_parameters(const auto &affine, bool shift_rounds = false) {
     const auto assert_ = [&affine](const bool x, const auto &msg) {
       if (!x) {
         std::cout << "q: " << InputDimensions << ' ' << OutputDimensions
@@ -52,17 +59,20 @@ public:
     assert_(InputDimensions == affine.in_dim, "bad in dim");
     assert_(OutputDimensions == affine.out_dim, "bad out dim");
     for (auto i = 0; i < OutputDimensions; ++i) {
-      biases[i] = static_cast<int32_t>(affine.biases.data()[i] * 64 * 127);
+      biases[i] = static_cast<int32_t>(
+                      std::lround(affine.biases.data()[i] * 64 * 127)) +
+                  (shift_rounds ? (1 << (WeightScaleBits - 1)) : 0);
     }
     for (auto i = 0; i < OutputDimensions * InputDimensions; ++i) {
-      weights[get_weight_index(i)] =
-          static_cast<int8_t>(affine.weights.data()[i] * 64);
-      assert_(affine.weights.data()[i] < 2,
+      assert_(affine.weights.data()[i] <= 2,
               std::to_string(i) + "non clamped" +
                   std::to_string(affine.weights.data()[i]));
-      assert_(affine.weights.data()[i] > -2,
+      assert_(affine.weights.data()[i] >= -2,
               std::to_string(i) + "non clamped" +
                   std::to_string(affine.weights.data()[i]));
+      const float w =
+          std::clamp(affine.weights.data()[i], -127.0f / 64, 127.0f / 64);
+      weights[get_weight_index(i)] = static_cast<int8_t>(std::lround(w * 64));
     }
   }
 
