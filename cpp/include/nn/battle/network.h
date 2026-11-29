@@ -119,9 +119,10 @@ using QNetwork =
     NetworkImpl<Quantized::MainNet<In, Hidden, ValueHidden, PolicyHidden>,
                 Activation::clamp>;
 
-#define Q32
+// #define Q32
 #define Q64
 #define Q128
+#define Q256
 
 namespace Impl {
 inline auto invalid(const std::string &msg) -> std::shared_ptr<NetworkBase> {
@@ -165,6 +166,11 @@ auto visit_network_3(int policy_hidden, const auto &F,
   case 128:
     return visit_network_4<In, Hidden, ValueHidden, 128>(F, std::move(network));
 #endif
+#ifdef Q256
+  case 256:
+    return visit_network_4<In, Hidden, ValueHidden, 256>(F, std::move(network));
+#endif
+
   default:
     return Impl::invalid("Policy hidden: " + std::to_string(policy_hidden));
   }
@@ -187,6 +193,11 @@ auto visit_network_2(int value_hidden, int policy_hidden, const auto &F,
 #ifdef Q128
   case 128:
     return visit_network_3<In, Hidden, 128>(policy_hidden, F,
+                                            std::move(network));
+#endif
+#ifdef Q256
+  case 256:
+    return visit_network_3<In, Hidden, 256>(policy_hidden, F,
                                             std::move(network));
 #endif
   default:
@@ -213,6 +224,11 @@ auto visit_network_1(int hidden, int value_hidden, int policy_hidden,
     return visit_network_2<In, 128>(value_hidden, policy_hidden, F,
                                     std::move(network));
 #endif
+#ifdef Q256
+  case 256:
+    return visit_network_2<In, 256>(value_hidden, policy_hidden, F,
+                                    std::move(network));
+#endif
   default:
     return Impl::invalid("Hidden: " + std::to_string(hidden));
   }
@@ -226,10 +242,11 @@ inline auto visit_quantized_network(int in, int hidden, int value_hidden,
   case 768:
     return Impl::visit_network_1<768>(hidden, value_hidden, policy_hidden, F,
                                       std::move(network));
-  case 1536:
-    // active 102, pokemon 61, moves 50.
-    return Impl::visit_network_1<1536>(hidden, value_hidden, policy_hidden, F,
-                                       std::move(network));
+  // case 1536:
+  //   // active 102, pokemon 61, moves 50.
+  //   return Impl::visit_network_1<1536>(hidden, value_hidden, policy_hidden,
+  //   F,
+  //                                      std::move(network));
   default:
     return Impl::invalid("Side dim: " + std::to_string(in));
   }
