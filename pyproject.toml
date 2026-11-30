@@ -13,6 +13,10 @@ dependencies = [
     "torch>=1.10.0"
 ]
 
+[project.optional-dependencies]
+# the Showdown bot (python -m oak.bot)
+bot = ["websockets>=13", "requests"]
+
 [project.scripts]
 vs = "oak.scripts.cli:vs"
 sprt = "oak.scripts.cli:sprt"
@@ -20,3 +24,4 @@ generate = "oak.scripts.cli:generate"
 benchmark = "oak.scripts.cli:benchmark"
 chall = "oak.scripts.cli:chall"
 oak-search-test =  "oak.scripts.cli:oak_search_test"
+oak-bot = "oak.bot.__main__:run"
