@@ -47,6 +47,9 @@ struct alignas(1) Pokemon {
   constexpr auto operator<=>(const Pokemon &) const = default;
 
   constexpr int percent() const noexcept {
+    if (stats.hp == 0) {
+      return 0;
+    }
     return std::ceil(100 * static_cast<float>(hp) / stats.hp);
   }
 };

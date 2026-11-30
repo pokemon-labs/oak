@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-auto _load_teams(std::string path) {
+inline auto _load_teams(std::string path) {
   using Team = std::vector<PKMN::Set>;
   using Teams = std::vector<Team>;
 
@@ -16,6 +16,7 @@ auto _load_teams(std::string path) {
       if (pokemon.species != PKMN::Data::Species::None) {
         PKMN::Set set{};
         set.species = pokemon.species;
+        set.level = pokemon.level;
         std::transform(pokemon.moves.begin(), pokemon.moves.end(),
                        set.moves.begin(), [](const auto ms) { return ms.id; });
         team.emplace_back(set);
@@ -27,11 +28,13 @@ auto _load_teams(std::string path) {
   Teams teams{};
 
   std::ifstream file{path};
-  while (true) {
-    std::string line{};
-    std::getline(file, line);
+  std::string line{};
+  while (std::getline(file, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
     if (line.empty()) {
-      break;
+      continue;
     }
     const auto [side, _] = Parse::parse_side(line);
     teams.push_back(side_to_team(side));

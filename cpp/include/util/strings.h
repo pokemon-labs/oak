@@ -12,9 +12,14 @@ inline std::string get_current_datetime() {
   auto now = std::chrono::system_clock::now();
   auto now_sec = std::chrono::floor<std::chrono::seconds>(now);
   std::time_t t = std::chrono::system_clock::to_time_t(now_sec);
-  std::tm *tm = std::localtime(&t);
+  std::tm tm{};
+#ifdef _WIN32
+  localtime_s(&tm, &t);
+#else
+  localtime_r(&t, &tm);
+#endif
   std::ostringstream oss;
-  oss << std::put_time(tm, "%F-%T");
+  oss << std::put_time(&tm, "%F-%T");
   return oss.str();
 }
 

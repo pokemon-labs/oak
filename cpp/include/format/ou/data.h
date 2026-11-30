@@ -16,6 +16,7 @@ static consteval Data apply_ou_bans() {
     moves[static_cast<uint8_t>(Dig)] = false;
     moves[static_cast<uint8_t>(Fly)] = false;
     moves[static_cast<uint8_t>(Fissure)] = false;
+    moves[static_cast<uint8_t>(Guillotine)] = false;
     moves[static_cast<uint8_t>(HornDrill)] = false;
     moves[static_cast<uint8_t>(Minimize)] = false;
     moves[static_cast<uint8_t>(DoubleTeam)] = false;

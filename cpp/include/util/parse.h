@@ -11,6 +11,7 @@
 namespace Parse {
 
 // convert vector of strings to a pokemon/durations initializer
+// Assumes well-formed non-empty tokens.
 auto parse_set(const auto &words) {
 
   PKMN::Init::Pokemon set{};
@@ -22,7 +23,12 @@ auto parse_set(const auto &words) {
   for (auto i = 1; i < words.size(); ++i) {
     const auto &word = words[i];
 
-    if (n_moves < 4) {
+    using PKMN::Data::Status;
+    auto lower = word;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](auto c) { return std::tolower(c); });
+
+    if (n_moves < 4 && lower != "tox") {
       const auto move_pp = split(word, ':');
       std::string move = move_pp[0];
       uint8_t pp = 0xFF;
@@ -47,11 +53,6 @@ auto parse_set(const auto &words) {
       }
     }
 
-    using PKMN::Data::Status;
-    auto lower = word;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](auto c) { return std::tolower(c); });
-
     if (lower.ends_with('%')) {
       const auto percent = std::stoul(lower.substr(0, lower.size() - 1));
       set.percent = percent;
@@ -66,6 +67,8 @@ auto parse_set(const auto &words) {
       set.status = Status::Freeze;
     } else if (lower == "psn") {
       set.status = Status::Poison;
+    } else if (lower == "tox") {
+      set.status = Status::Toxic;
     } else if (lower == "brn") {
       set.status = Status::Burn;
     } else if (lower.starts_with("slp")) {
@@ -194,6 +197,7 @@ inline auto parse_active(PKMN::Pokemon &pokemon, const auto &words)
             "confused after moving, 5 means due to snap out.)"};
       }
       vol.set_confusion(true);
+      vol.set_confusion_left(static_cast<uint8_t>(std::max(1, 6 - conf)));
       duration.set_confusion(conf);
     }
     // if (const auto disable = parse_colon_split(lower, "(disable"); disable >=
@@ -204,16 +208,24 @@ inline auto parse_active(PKMN::Pokemon &pokemon, const auto &words)
     if (const auto thrashing = parse_colon_split(lower, "(thrash");
         thrashing >= 0) {
       vol.set_thrashing(true);
+      vol.set_attacks(static_cast<uint8_t>(std::max(1, 4 - thrashing)));
       duration.set_attacking(thrashing);
     }
     if (const auto thrashing = parse_colon_split(lower, "(petal");
         thrashing >= 0) {
       vol.set_thrashing(true);
+      vol.set_attacks(static_cast<uint8_t>(std::max(1, 4 - thrashing)));
       duration.set_attacking(thrashing);
     }
     if (const auto binding = parse_colon_split(lower, "(bind"); binding >= 0) {
+      vol.set_binding(true);
+      vol.set_attacks(static_cast<uint8_t>(std::max(1, 5 - binding)));
+      duration.set_binding(binding);
     }
     if (const auto binding = parse_colon_split(lower, "(wrap"); binding >= 0) {
+      vol.set_binding(true);
+      vol.set_attacks(static_cast<uint8_t>(std::max(1, 5 - binding)));
+      duration.set_binding(binding);
     }
   }
 

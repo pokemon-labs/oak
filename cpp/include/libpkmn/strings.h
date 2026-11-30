@@ -3,6 +3,7 @@
 #include <pkmn.h>
 
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -65,13 +66,14 @@ inline std::string to_lower(std::string s) {
 
 inline auto find_unique(const auto &container, const auto &value) {
   const auto matches = [&value](const auto &x) { return match(x, value); };
+  const auto str_len = [](const auto &x) { return std::strlen(x.data()); };
   auto it = std::find_if(container.begin(), container.end(), matches);
   if (it != container.end()) {
     if (auto other = std::find_if(it + 1, container.end(), matches);
         other != container.end()) {
-      if (it->size() == value.size()) {
+      if (str_len(*it) == value.size()) {
         return it;
-      } else if (other->size() == value.size()) {
+      } else if (str_len(*other) == value.size()) {
         return other;
       } else {
         return container.end(); // return end if not unique

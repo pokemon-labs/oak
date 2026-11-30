@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-template <size_t log_size = 64> struct DebugLog {
+template <size_t log_size = 256> struct DebugLog {
   static constexpr auto header_size = 8 + PKMN_GEN1_BATTLE_SIZE;
   static constexpr auto frame_size = log_size + PKMN_GEN1_BATTLE_SIZE + 3;
 
@@ -18,6 +18,7 @@ template <size_t log_size = 64> struct DebugLog {
   using Frame = std::array<uint8_t, frame_size>;
 
   Header header;
+  std::array<uint8_t, log_size> log_buffer{};
   std::vector<Frame> frames;
 
   void set_header(const pkmn_gen1_battle &battle) {
@@ -31,13 +32,13 @@ template <size_t log_size = 64> struct DebugLog {
 
   pkmn_result update(auto &battle, const auto c1, const auto c2,
                      auto &options) {
+    pkmn_gen1_log_options log_options{log_buffer.data(), log_size};
+    pkmn_gen1_battle_options_set(&options, &log_options, nullptr, nullptr);
+    const auto result = PKMN::update(battle, c1, c2, options, false);
 
     frames.emplace_back();
     auto *frame_data = frames.back().data();
-    pkmn_gen1_log_options log_options{frame_data, log_size};
-    pkmn_gen1_battle_options_set(&options, &log_options, nullptr, nullptr);
-    const auto result = PKMN::update(battle, c1, c2, options);
-
+    std::memcpy(frame_data, log_buffer.data(), log_size);
     frame_data += log_size;
     std::memcpy(frame_data, std::bit_cast<pkmn_gen1_battle *>(&battle)->bytes,
                 PKMN_GEN1_BATTLE_SIZE);
@@ -51,10 +52,14 @@ template <size_t log_size = 64> struct DebugLog {
 
   void save_data_to_path(std::string path = "") const {
     if (path.empty()) {
-      const auto *battle_rng_bytes =
-          frames.front().data() + PKMN::Layout::Offsets::Battle::rng;
-      const auto *seed = std::bit_cast<const uint64_t *>(battle_rng_bytes);
-      path = (std::filesystem::current_path() / "logs" / std::to_string(*seed))
+      uint64_t seed = 0;
+      if (!frames.empty()) {
+        std::memcpy(&seed,
+                    frames.front().data() + log_size +
+                        PKMN::Layout::Offsets::Battle::rng,
+                    sizeof(seed));
+      }
+      path = (std::filesystem::current_path() / "logs" / std::to_string(seed))
                  .string();
     }
     std::fstream file;

@@ -121,6 +121,9 @@ inline bool compare_volatiles(int player, const PKMN::Battle &client_battle,
         slot = x & 0b111;
       }
       auto get_species(const PKMN::Battle &battle) {
+        if (slot < 1 || slot > 6) {
+          return PKMN::Data::Species::None;
+        }
         return battle.sides[side].pokemon[slot - 1].species;
       }
     };
@@ -191,11 +194,11 @@ inline bool compare_active(int player, const PKMN::Battle &client_battle,
   return true;
 }
 
-bool is_slept(PKMN::Status status) {
+inline bool is_slept(PKMN::Status status) {
   return PKMN::Data::is_sleep(status) && !PKMN::Data::self(status);
 }
 
-auto normalize_status(PKMN::Status status) {
+inline auto normalize_status(PKMN::Status status) {
   if (is_slept(status)) {
     return PKMN::Data::Status::Sleep1;
   } else {
@@ -265,7 +268,7 @@ inline bool compare_pokemon_sleep(const PokemonSleep &client,
   return true;
 }
 
-Bench get_bench(const PKMN::Side &side, const PKMN::Duration &duration) {
+inline Bench get_bench(const PKMN::Side &side, const PKMN::Duration &duration) {
   Bench bench{};
   for (auto slot = 1; slot <= 6; ++slot) {
     const auto i = side.order[slot - 1];
@@ -378,10 +381,14 @@ inline bool compare_battles(const PKMN::Battle &client_battle,
                 .last_used_move); // is this is None then last_move.index is
                                   // *probably* 1
     if (should_compare_index) {
+      const auto move_at = [](const PKMN::Side &s, uint8_t idx) {
+        return (idx >= 1 && idx <= 4) ? s.active.moves[idx - 1].id
+                                      : PKMN::Data::Move::None;
+      };
       const auto client_id =
-          client_side.active.moves[client_battle.last_moves[i].index - 1].id;
+          move_at(client_side, client_battle.last_moves[i].index);
       const auto truth_id =
-          truth_side.active.moves[truth_battle.last_moves[i].index - 1].id;
+          move_at(truth_side, truth_battle.last_moves[i].index);
       if (client_id != truth_id) {
         reason += "last_moves.index " + PKMN::move_string(client_id) + " " +
                   PKMN::move_string(truth_id);

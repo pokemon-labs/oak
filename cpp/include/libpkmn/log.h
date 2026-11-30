@@ -85,7 +85,7 @@ inline std::string ident_to_string(const PKMN::Battle &battle,
          "a: " + PKMN::species_string(species);
 }
 
-std::string cant_reason(uint8_t reason) {
+inline std::string cant_reason(uint8_t reason) {
   switch (reason) {
   case 0x00:
     return "slp";
@@ -109,7 +109,7 @@ std::string cant_reason(uint8_t reason) {
   return "";
 }
 
-std::string damage_reason(uint8_t reason) {
+inline std::string damage_reason(uint8_t reason) {
   switch (reason) {
   case 0x00:
     return "";
@@ -131,7 +131,7 @@ std::string damage_reason(uint8_t reason) {
   return "";
 }
 
-std::string heal_reason(uint8_t reason) {
+inline std::string heal_reason(uint8_t reason) {
   switch (reason) {
   case 0x00:
     return "";
@@ -148,7 +148,7 @@ std::string heal_reason(uint8_t reason) {
   return "";
 }
 
-std::string boost_reason(uint8_t reason) {
+inline std::string boost_reason(uint8_t reason) {
   switch (reason) {
   case 0x00:
     return "atk|[from] Rage";
@@ -172,7 +172,7 @@ std::string boost_reason(uint8_t reason) {
   return "";
 }
 
-std::string activate_reason(uint8_t reason) {
+inline std::string activate_reason(uint8_t reason) {
   switch (reason) {
   case 0x00:
     return "Bide";
@@ -194,7 +194,7 @@ std::string activate_reason(uint8_t reason) {
   return "";
 }
 
-std::string start_reason(uint8_t reason) {
+inline std::string start_reason(uint8_t reason) {
   switch (reason) {
   case 0x00:
     return "Bide";
@@ -226,6 +226,22 @@ std::string start_reason(uint8_t reason) {
   return "";
 }
 
+inline std::string types_string(uint8_t types) {
+  static constexpr std::array<const char *, 15> NAMES = {
+      "Normal",  "Fighting", "Flying", "Poison", "Ground",
+      "Rock",    "Bug",      "Ghost",  "Fire",   "Water",
+      "Grass",   "Electric", "Psychic","Ice",    "Dragon",
+  };
+  const uint8_t t1 = types & 0x0F;
+  const uint8_t t2 = (types >> 4) & 0x0F;
+  const std::string s1 = t1 < NAMES.size() ? NAMES[t1] : "???";
+  if (t2 == t1) {
+    return s1;
+  }
+  const std::string s2 = t2 < NAMES.size() ? NAMES[t2] : "???";
+  return s1 + "/" + s2;
+}
+
 inline std::string status_string(const auto status) {
   const auto byte = static_cast<uint8_t>(status);
   if (byte == 0) {
@@ -251,7 +267,7 @@ inline std::string status_string(const auto status) {
   };
 }
 
-std::string end_reason(uint8_t reason) {
+inline std::string end_reason(uint8_t reason) {
   assert(reason < 0x04 || reason > 0x0E);
   switch (reason) {
   case 0x00:
@@ -428,8 +444,8 @@ template <View view = View::omniscient> struct Parser {
         std::string level_string =
             level == 100 ? "|" : (", L" + std::to_string(level) + "|");
         push("|switch|" + ident_to_string(PKMN::view(battle), identity) + "|" +
-             PKMN::species_string(species) + level_string + std::to_string(hp) +
-             "/" + std::to_string(max_hp));
+             PKMN::species_string(species) + level_string +
+             condition_string(hp, max_hp, status));
         break;
       }
       case ArgType::cant: {
@@ -457,7 +473,7 @@ template <View view = View::omniscient> struct Parser {
       }
       case ArgType::win: {
         auto player = read_u8();
-        push("|win|p" + std::to_string(player));
+        push("|win|p" + std::to_string(player + 1));
         break;
       }
       case ArgType::tie: {
@@ -478,7 +494,7 @@ template <View view = View::omniscient> struct Parser {
           prefix += "|" + damage_reason(reason);
           if (reason == 0x05) {
             auto of = decode_ident(read_u8());
-            prefix += "|" + ident_to_string(PKMN::view(battle), of);
+            prefix += " " + ident_to_string(PKMN::view(battle), of);
           }
         }
         push(prefix);
@@ -498,7 +514,7 @@ template <View view = View::omniscient> struct Parser {
           prefix += heal_reason(reason);
           if (reason == 0x02) {
             auto of = decode_ident(read_u8());
-            prefix += "|" + ident_to_string(PKMN::view(battle), of);
+            prefix += "[of] " + ident_to_string(PKMN::view(battle), of);
           }
         }
         push(prefix);
@@ -611,7 +627,7 @@ template <View view = View::omniscient> struct Parser {
         case 0x09: {
           auto types = read_u8();
           auto of = decode_ident(read_u8());
-          push(prefix + std::to_string(types) + "|" +
+          push(prefix + types_string(types) + "|[of] " +
                ident_to_string(PKMN::view(battle), of));
           break;
         }
@@ -669,7 +685,7 @@ template <View view = View::omniscient> struct Parser {
         auto source = decode_ident(read_u8());
         auto target = decode_ident(read_u8());
         push("|-transform|" + ident_to_string(PKMN::view(battle), source) +
-             ident_to_string(PKMN::view(battle), target));
+             "|" + ident_to_string(PKMN::view(battle), target));
         break;
       }
       case ArgType::drag: {

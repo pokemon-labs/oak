@@ -104,12 +104,17 @@ inline void set(pkmn_gen1_battle_options &options,
 }
 
 [[nodiscard]] inline pkmn_result update(auto &b, const auto c1, const auto c2,
-                                        pkmn_gen1_battle_options &options) {
+                                        pkmn_gen1_battle_options &options,
+                                        bool reset_options = true) {
   const auto get_choice = [](const auto c, const uint8_t *side) -> pkmn_choice {
     using Choice = std::remove_cv<decltype(c)>::type;
     if constexpr (std::is_same_v<Choice, Data::Species>) {
       for (uint8_t i = 1; i < 6; ++i) {
-        const auto id = side[Layout::Offsets::Side::order + i] - 1;
+        const uint8_t slot = side[Layout::Offsets::Side::order + i];
+        if (slot == 0 || slot > 6) {
+          continue;
+        }
+        const uint8_t id = slot - 1;
         if (static_cast<uint8_t>(c) ==
             side[24 * id + Layout::Offsets::Pokemon::species]) {
           return ((i + 1) << 2) | 2;
@@ -132,7 +137,9 @@ inline void set(pkmn_gen1_battle_options &options,
     }
   };
   auto &battle = *std::bit_cast<pkmn_gen1_battle *>(&b);
-  pkmn_gen1_battle_options_set(&options, nullptr, nullptr, nullptr);
+  if (reset_options) {
+    pkmn_gen1_battle_options_set(&options, nullptr, nullptr, nullptr);
+  }
   return pkmn_gen1_battle_update(
       &battle, get_choice(c1, battle.bytes),
       get_choice(c2, battle.bytes + Layout::Sizes::Side), &options);
@@ -240,6 +247,9 @@ constexpr pkmn_result result(Result result = Result::None,
 
 inline pkmn_result result(const pkmn_gen1_battle &b) {
   const auto &battle = PKMN::view(b);
+  if (battle.turn == 0) {
+    return result(Result::None, Choice::Pass, Choice::Pass);
+  }
   const auto &p1 = battle.sides[0];
   const auto &p2 = battle.sides[1];
 

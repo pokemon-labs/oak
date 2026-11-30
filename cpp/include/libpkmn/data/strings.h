@@ -108,7 +108,14 @@ inline const char *species_char_array(const auto species) noexcept {
 }
 
 inline const char *move_char_array(const auto move) noexcept {
-  return Data::MOVE_CHAR_ARRAY[static_cast<uint8_t>(move)].data();
+  const auto id = static_cast<uint8_t>(move);
+  if (id == 0xFF) {
+    return "SKIP_TURN";
+  }
+  if (id >= Data::MOVE_CHAR_ARRAY.size()) {
+    return "???";
+  }
+  return Data::MOVE_CHAR_ARRAY[id].data();
 }
 
 inline std::string species_string(const auto species) noexcept {

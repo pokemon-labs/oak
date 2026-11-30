@@ -7,6 +7,7 @@
 #include <libpkmn/data/status.h>
 #include <libpkmn/data/types.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <type_traits>
@@ -52,7 +53,7 @@ struct Boosts {
 
 constexpr uint16_t boost(uint16_t stat, int b) {
   const auto &pair = PKMN::Data::boosts[b + 6];
-  return std::min(999, stat * pair[0] / pair[1]);
+  return std::clamp(stat * pair[0] / pair[1], 1, 999);
 }
 
 inline void apply_boosts(PKMN::ActivePokemon &active, const auto &boosts) {
@@ -145,12 +146,15 @@ constexpr PKMN::Pokemon init_pokemon(const auto &set) {
 
 constexpr PKMN::Side init_side(const auto &sets) {
   PKMN::Side side{};
-  for (auto i = 0; i < sets.size(); ++i) {
+  size_t k = 0;
+  for (size_t i = 0; i < sets.size() && i < 6; ++i) {
     const auto pokemon = init_pokemon(sets[i]);
-    if ((i == 0) || pokemon.hp) {
-      side.order[i] = i + 1;
+    if (pokemon.species == Data::Species::None) {
+      continue;
     }
-    side.pokemon[i] = pokemon;
+    side.pokemon[k] = pokemon;
+    side.order[k] = static_cast<uint8_t>(k + 1);
+    ++k;
   }
   return side;
 }

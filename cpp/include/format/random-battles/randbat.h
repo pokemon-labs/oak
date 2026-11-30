@@ -45,12 +45,15 @@ template <std::size_t max_size> struct ArrayBasedVector {
     }
 
     template <typename Vec> bool operator==(const Vec &other) const noexcept {
+      if (_size != other.size()) {
+        return false;
+      }
       for (CapacityT i = 0; i < _size; ++i) {
         if ((*this)[i] != other[i]) {
           return false;
         }
       }
-      return _size == other.size();
+      return true;
     }
 
     template <typename size_type>
@@ -64,7 +67,6 @@ template <std::size_t max_size> struct ArrayBasedVector {
 
     template <typename size_type> void reserve(size_type n) noexcept {
       assert(n <= max_size);
-      _size = n;
     }
 
     constexpr void push_back(const T &val = T{}) {
@@ -133,19 +135,21 @@ public:
   }
 
   bool contains(const OrderedArrayBasedSet &other) const noexcept {
-    int i = 0;
-    for (int other_i = 0; other_i < 4; ++other_i) {
+    size_t i = 0;
+    for (size_t other_i = 0; other_i < n; ++other_i) {
       const auto other_move = other._data[other_i];
       if (other_move == T{0}) {
         break;
       }
       while (true) {
+        if (i >= n) {
+          return false;
+        }
         if (other_move == _data[i]) {
           ++i;
           break;
-        } else {
         }
-        if ((i >= 4) || (other_move > _data[i])) {
+        if (other_move > _data[i]) {
           return false;
         }
         ++i;
@@ -231,34 +235,34 @@ struct PartialTeam {
   }
 };
 
-using Seed = int64_t;
+using Seed = uint64_t;
 
 namespace PRNG2 {
 
 constexpr void next(Seed &seed) noexcept {
-  constexpr int64_t a{0x5D588B656C078965};
-  constexpr int64_t c{0x0000000000269EC3};
+  constexpr uint64_t a{0x5D588B656C078965ULL};
+  constexpr uint64_t c{0x0000000000269EC3ULL};
   seed = a * seed + c;
 }
 
 constexpr auto next(Seed &seed, auto to) noexcept {
   next(seed);
-  const uint32_t top = seed >> 32;
+  const uint32_t top = static_cast<uint32_t>(seed >> 32);
   return to * ((double)top / 0x100000000);
 }
 
 constexpr auto next(Seed &seed, auto from, auto to) noexcept {
   next(seed);
-  const uint32_t top = seed >> 32;
+  const uint32_t top = static_cast<uint32_t>(seed >> 32);
   return from + (to - from) * ((double)top / 0x100000000);
 }
 
 template <typename Container>
 void shuffle(Seed &seed, Container &items) noexcept {
-  auto start = 0;
-  const auto end = items.size();
-  while (start < end - 1) {
-    const auto nextIndex = next(start, end);
+  size_t start = 0;
+  const size_t end = items.size();
+  while (start + 1 < end) {
+    const auto nextIndex = static_cast<size_t>(next(seed, start, end));
     if (start != nextIndex) {
       std::swap(items[start], items[nextIndex]);
     }
@@ -269,13 +273,13 @@ void shuffle(Seed &seed, Container &items) noexcept {
 }; // namespace PRNG2
 
 struct PRNG {
-  int64_t seed;
+  uint64_t seed;
 
-  PRNG(int64_t seed) : seed{seed} {}
+  PRNG(uint64_t seed) : seed{seed} {}
 
-  int64_t nextFrame(int64_t seed) {
-    static constexpr int64_t a{0x5D588B656C078965};
-    static constexpr int64_t c{0x0000000000269EC3};
+  uint64_t nextFrame(uint64_t seed) {
+    static constexpr uint64_t a{0x5D588B656C078965ULL};
+    static constexpr uint64_t c{0x0000000000269EC3ULL};
     seed = a * seed + c;
     return seed;
   }
@@ -284,13 +288,13 @@ struct PRNG {
 
   int next(int to) noexcept {
     seed = nextFrame(seed);
-    const uint32_t top = seed >> 32;
+    const uint32_t top = static_cast<uint32_t>(seed >> 32);
     return to * ((double)top / 0x100000000);
   }
 
   int next(int from, int to) {
     seed = nextFrame(seed);
-    const uint32_t top = seed >> 32; // Use the upper 32 bits
+    const uint32_t top = static_cast<uint32_t>(seed >> 32); // Use the upper 32 bits
     return from + (to - from) * ((double)top / 0x100000000);
   }
 
@@ -445,7 +449,7 @@ public:
       for (int i = 0; i < 6; ++i) {
         weaknessCount[i] += w[i];
       }
-      if (RandomBattlesData::isLevel100(species) && numMaxLevelPokemon > 1) {
+      if (RandomBattlesData::isLevel100(species)) {
         ++numMaxLevelPokemon;
       }
       if (species == Species::Ditto) {
