@@ -1,0 +1,204 @@
+// One battle as a Showdown server runs it, on libpkmn (main2's BattleData
+// without the net's inputs): each player chooses on its own (`choose`,
+// Showdown's side.choose), and the update runs once both have a choice. The
+// request and its choices are Showdown's (request-data.h's
+// `showdown_choices`); each choice is played as libpkmn's `engine_choice`.
+// Gen 1 has no hidden-illegal choice, so every one is accepted. Showdown's
+// request shows a bind's turns, which `binds` tracks (request-data.h).
+//
+// Each player reads its own view of the log (view.h, Showdown's stream for
+// that player): each update's bytes are rewritten per player (`viewed`).
+// With `track` set (off by default), each player's view also updates its
+// Bookkeeping (bookkeeping.h) and `history`; with `keep_after` too, `after`
+// keeps each player's Bookkeeping after each update, before the request
+// that follows it (determinize/sampler.h's `after`).
+
+#pragma once
+
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <vector>
+
+#include <libpkmn/data.h>
+
+#include <showdown/bookkeeping.h>
+#include <showdown/obs.h>
+#include <showdown/request-data.h>
+#include <showdown/view.h>
+
+namespace Showdown {
+
+struct SelfPlay {
+  enum Chosen : uint8_t { Held, Advanced, Ended };
+
+  pkmn_gen1_battle battle;
+  std::array<uint8_t, LOG_SIZE> buffer;
+  size_t used = 0; // the last update's bytes in `buffer`, before its null
+  pkmn_gen1_battle_options options;
+  View view[2];
+  pkmn_result result;
+  RequestData request[2];
+  // Showdown's choices for each player's request, and libpkmn's.
+  std::array<pkmn_choice, MAX_CHOICES> option[2];
+  uint8_t n_option[2];
+  std::array<pkmn_choice, MAX_CHOICES> legal[2];
+  uint8_t n_legal[2];
+  Binds binds;
+  pkmn_choice pending[2];
+  bool chosen[2];
+  // The last update as each player's view shows it (with its null).
+  std::vector<uint8_t> viewed[2];
+  bool track = false;
+  Bookkeeping bk[2];
+  std::vector<std::vector<Obs>> history[2];
+  bool keep_after = false;
+  std::vector<Bookkeeping> after[2];
+
+  SelfPlay() = default;
+  // `options` points at `buffer`.
+  SelfPlay(const SelfPlay &) = delete;
+  SelfPlay &operator=(const SelfPlay &) = delete;
+
+  const PKMN::Battle &state() const { return PKMN::view(battle); }
+  uint16_t turn() const { return state().turn; }
+
+  // Starts `b`: the leads come in and the first requests go out.
+  void reset(const pkmn_gen1_battle &b) {
+    battle = b;
+    view[0] = View{0};
+    view[1] = View{1};
+    if (track) {
+      std::array<uint8_t, 2> teamsize{};
+      for (size_t s = 0; s < 2; s++) {
+        for (const PKMN::Pokemon &p : state().sides[s].pokemon) {
+          teamsize[s] += p.species != PKMN::Data::Species::None;
+        }
+      }
+      for (uint8_t p = 0; p < 2; p++) {
+        bk[p] = Bookkeeping(p, teamsize, state().sides[p]);
+        history[p].clear();
+        after[p].clear();
+      }
+    }
+    binds = Binds{};
+    // libpkmn keeps the chance durations across updates; a new game starts
+    // on fresh ones.
+    chance_ = {};
+    first_ = true;
+    advance(0, 0);
+  }
+
+  // Starts from world `b` mid-game (a determinized sample's), each player's
+  // request of kind `kinds[p]`, with the players' Bookkeeping `bks` (with
+  // `track`); `durations` go to the first update as libpkmn's chance
+  // durations. The views keep the numbering as it is (`identity_view`).
+  void resume(const pkmn_gen1_battle &b,
+              const pkmn_gen1_chance_durations &durations,
+              const std::array<pkmn_choice_kind, 2> &kinds, const Binds &bd,
+              const Bookkeeping *bks) {
+    battle = b;
+    for (uint8_t p = 0; p < 2; p++) {
+      view[p] = identity_view(p);
+      if (track) {
+        bk[p] = bks[p];
+        history[p].clear();
+        after[p].clear();
+      }
+    }
+    binds = bd;
+    result = 0;
+    chance_.durations = durations;
+    first_ = true;
+    for (uint8_t p = 0; p < 2; p++) {
+      ask(p, kinds[p]);
+    }
+    chosen[0] = chosen[1] = false;
+  }
+
+  bool over() const { return pkmn_result_type(result) != PKMN_RESULT_NONE; }
+
+  // Whether `p` has a request to answer: not Wait, and no choice held.
+  bool needs_choice(uint8_t p) const {
+    return !over() && !chosen[p] && request[p].kind != RequestData::Wait;
+  }
+
+  // Showdown's side.choose: `c` must be one of option[p].
+  Chosen choose(uint8_t p, pkmn_choice c) {
+    assert(needs_choice(p));
+    if (track) {
+      bk[p].chose(bk[p].selected(request[p], c));
+    }
+    pending[p] = engine_choice(c, {legal[p].data(), n_legal[p]});
+    chosen[p] = true;
+    const uint8_t q = 1 - p;
+    if (request[q].kind == RequestData::Wait) {
+      pending[q] = 0;
+      chosen[q] = true;
+    }
+    if (!chosen[q]) {
+      return Held;
+    }
+    advance(pending[0], pending[1]);
+    return over() ? Ended : Advanced;
+  }
+
+private:
+  void advance(pkmn_choice c1, pkmn_choice c2) {
+    pkmn_gen1_log_options log{buffer.data(), buffer.size()};
+    pkmn_gen1_battle_options_set(&options, &log, first_ ? &chance_ : nullptr,
+                                 nullptr);
+    first_ = false;
+    const PKMN::Battle before = state();
+    result = pkmn_gen1_battle_update(&battle, c1, c2, &options);
+    binds.update(before, state());
+    assert(pkmn_result_type(result) != PKMN_RESULT_ERROR);
+    used = 0;
+    while (buffer[used] != 0) {
+      used += 1 + message_size(ArgType(buffer[used]), &buffer[used + 1]);
+    }
+    for (uint8_t p = 0; p < 2; p++) {
+      std::vector<uint8_t> &copy = viewed[p];
+      copy.assign(buffer.begin(), buffer.begin() + std::ptrdiff_t(used + 1));
+      copy[used] = 0;
+      const size_t n = view[p].apply(copy);
+      copy.resize(n);
+      copy.push_back(0);
+      if (track) {
+        std::vector<Obs> obs = split({copy.data(), n});
+        bk[p].update(obs, history[p]);
+        history[p].push_back(std::move(obs));
+        if (keep_after) {
+          after[p].push_back(bk[p]);
+        }
+      }
+      if (over()) {
+        request[p] = RequestData{};
+        request[p].kind = RequestData::Wait;
+        n_legal[p] = n_option[p] = 0;
+        continue;
+      }
+      ask(p, p == 0 ? pkmn_result_p1(result) : pkmn_result_p2(result));
+    }
+    chosen[0] = chosen[1] = false;
+  }
+
+  // p's request of `kind` on the battle now, its choices and libpkmn's.
+  void ask(uint8_t p, pkmn_choice_kind kind) {
+    n_legal[p] = uint8_t(pkmn_gen1_battle_choices(
+        &battle, p == 0 ? PKMN_PLAYER_P1 : PKMN_PLAYER_P2, kind,
+        legal[p].data(), legal[p].size()));
+    request[p] = request_data(state(), p, kind, binds.of(state(), p));
+    n_option[p] = showdown_choices(request[p], option[p].data());
+    if (track) {
+      bk[p].request(request[p]);
+    }
+  }
+
+  pkmn_gen1_chance_options chance_{};
+  bool first_ = false;
+};
+
+} // namespace Showdown

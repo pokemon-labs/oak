@@ -103,6 +103,19 @@ target_link_libraries(pyoaklog PRIVATE libpkmn_client pybind11::module)
 set_target_properties(pyoaklog PROPERTIES PREFIX "" SUFFIX ".so")
 set_target_properties(pyoaklog PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Showdown tracking checkers (tests/showdown/): one standalone program per
+# file, outside `all`; `make showdown-checks` builds them. They link the
+# client (-Dlog) build for self-play logs.
+add_custom_target(showdown-checks)
+file(GLOB SHOWDOWN_CHECKS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/showdown/*.cc)
+foreach(src ${SHOWDOWN_CHECKS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(${name} EXCLUDE_FROM_ALL ${src})
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/tests/showdown)
+  target_link_libraries(${name} PRIVATE libpkmn_client)
+  add_dependencies(showdown-checks ${name})
+endforeach()
+
 # add_executable(dur src/dur.cc)
 # target_include_directories(dur PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # target_link_libraries(dur PRIVATE libpkmn_client nash_lib)
