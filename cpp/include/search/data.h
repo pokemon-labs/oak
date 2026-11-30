@@ -66,8 +66,7 @@ public:
   void zero_initialize() { data = std::make_shared<NN::Battle::Network>(); }
 
   bool read_parameters(const std::string &path) {
-    auto [file, fd] = FileLock::try_open_file(path);
-    FileLock::FdGuard guard{fd};
+    auto [guard, file] = FileLock::try_open_file(path);
     struct Header {
       uint8_t bytes[8];
     };

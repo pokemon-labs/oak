@@ -40,6 +40,10 @@ struct Test {
         p1_cache->precompute(network.get(), PKMN::view(battle).sides[0], i);
         p2_cache->precompute(network.get(), PKMN::view(battle).sides[1], i);
       }
+      if (args.quantize) {
+        p1_cache->quantize(network.get());
+        p2_cache->quantize(network.get());
+      }
     }
     auto bandit = Search::Parse::bandit(args.bandit.value_or("exp3-1.0-0.1"));
     auto matrix_ucb =
@@ -51,7 +55,7 @@ struct Test {
                        : bandit;
     auto budget =
         Search::Parse::budget(args.budget.value_or(std::to_string(1 << 20)));
-    auto heap = Search::Node{};
+    auto heap = Search::Parse::heap(params);
     auto output = RuntimeSearch::run(device, battle, PKMN::durations(options),
                                      budget, params, heap, eval, {}, {},
                                      p1_cache.get(), p2_cache.get());

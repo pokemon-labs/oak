@@ -50,6 +50,7 @@
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 struct ProgramArgs : public VsArgs {
@@ -304,9 +305,9 @@ State state{};
 } // namespace SPRT
 
 namespace RuntimeData {
-bool terminated = false;
-bool suspended = false;
-bool interrupted = false;
+std::atomic<bool> terminated{false};
+std::atomic<bool> suspended{false};
+std::atomic<bool> interrupted{false};
 
 // filenames
 std::atomic<size_t> battle_buffer_counter{};
@@ -314,12 +315,22 @@ std::atomic<size_t> build_buffer_counter{};
 
 std::atomic<size_t> match_counter{};
 
-std::vector<size_t> battle_lengths{};
-std::vector<std::pair<MCTS::Output, MCTS::Output>> battle_outputs{};
+struct ThreadProgress {
+  size_t battle_length{};
+  double p1_empirical{};
+  double p1_nash{};
+  size_t p1_iterations{};
+  double p2_empirical{};
+  double p2_nash{};
+  size_t p2_iterations{};
+};
+
+std::mutex progress_mutex{};
+std::vector<ThreadProgress> thread_progress{};
 std::atomic<size_t> thread_id{};
 
 struct WelfordStats {
-  std::mutex m{};
+  mutable std::mutex m{};
   size_t count{};
   double mean{};
   double m2{};
@@ -333,7 +344,10 @@ struct WelfordStats {
     m2 += delta * delta2;
   }
 
-  double variance() const { return count > 1 ? m2 / (count - 1) : 0.0; }
+  std::pair<double, double> snapshot() const {
+    std::lock_guard<std::mutex> lock{m};
+    return {mean, count > 1 ? m2 / (count - 1) : 0.0};
+  }
 };
 
 struct SearchStats {
@@ -374,8 +388,8 @@ void record_match(int s1, int s2, bool mirror) {
     st.verdict = SPRT::Verdict::H0;
   }
   if (st.verdict != SPRT::Verdict::None) {
-    RuntimeData::terminated = true;
-    RuntimeData::suspended = false;
+    RuntimeData::terminated.store(true, std::memory_order_relaxed);
+    RuntimeData::suspended.store(false, std::memory_order_relaxed);
   }
 }
 
@@ -415,11 +429,11 @@ void print_status(const ProgramArgs &args, bool final) {
   std::cout << "search stats (iterations mean/stdev, duration mean/stdev):"
             << std::endl;
   const auto print_stats = [](const char *name, const auto &s) {
-    std::cout << "\t" << name << ": " << s.iterations.mean << "/"
-              << std::sqrt(s.iterations.variance()) << ", "
-              << format_duration_us(s.duration.mean) << "/"
-              << format_duration_us(std::sqrt(s.duration.variance()))
-              << std::endl;
+    const auto [iter_mean, iter_var] = s.iterations.snapshot();
+    const auto [dur_mean, dur_var] = s.duration.snapshot();
+    std::cout << "\t" << name << ": " << iter_mean << "/" << std::sqrt(iter_var)
+              << ", " << format_duration_us(dur_mean) << "/"
+              << format_duration_us(std::sqrt(dur_var)) << std::endl;
   };
   print_stats("p1", RuntimeData::p1_search_stats);
   print_stats("p2", RuntimeData::p2_search_stats);
@@ -548,13 +562,16 @@ void thread_fn(const ProgramArgs *args_ptr) {
 
     while (!pkmn_result_type(result)) {
 
-      RuntimeData::battle_lengths[id] = updates;
+      {
+        std::lock_guard<std::mutex> lock{RuntimeData::progress_mutex};
+        RuntimeData::thread_progress[id].battle_length = updates;
+      }
 
-      while (RuntimeData::suspended) {
+      while (RuntimeData::suspended.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
       }
 
-      if (RuntimeData::terminated) {
+      if (RuntimeData::terminated.load(std::memory_order_relaxed)) {
         using Ignored = int;
         return Ignored{};
       }
@@ -611,7 +628,16 @@ void thread_fn(const ProgramArgs *args_ptr) {
         }
       }
 
-      RuntimeData::battle_outputs[id] = {p1_output, p2_output};
+      {
+        std::lock_guard<std::mutex> lock{RuntimeData::progress_mutex};
+        auto &tp = RuntimeData::thread_progress[id];
+        tp.p1_empirical = p1_output.empirical_value;
+        tp.p1_nash = p1_output.nash_value;
+        tp.p1_iterations = p1_output.iterations;
+        tp.p2_empirical = p2_output.empirical_value;
+        tp.p2_nash = p2_output.nash_value;
+        tp.p2_iterations = p2_output.iterations;
+      }
 
       if (updates == 0) {
         p1_build_traj.value = p1_output.empirical_value;
@@ -630,8 +656,30 @@ void thread_fn(const ProgramArgs *args_ptr) {
       const auto p1_choice = p1_choices[p1_index];
       const auto p2_choice = p2_choices[p2_index];
 
-      p1_battle_frames.updates.emplace_back(p1_output, p1_choice, p2_choice);
-      p2_battle_frames.updates.emplace_back(p2_output, p1_choice, p2_choice);
+      if (args.working_dir.has_value()) {
+        const auto fill_skipped_output = [&](MCTS::Output &out) {
+          if (out.p1.k == 0) {
+            out.p1.k = static_cast<uint8_t>(p1_choices.size());
+            for (size_t i = 0; i < p1_choices.size(); ++i) {
+              out.p1.choices[i] = p1_choices[i];
+              out.p1.empirical[i] = 1.0 / p1_choices.size();
+              out.p1.nash[i] = 1.0 / p1_choices.size();
+            }
+          }
+          if (out.p2.k == 0) {
+            out.p2.k = static_cast<uint8_t>(p2_choices.size());
+            for (size_t i = 0; i < p2_choices.size(); ++i) {
+              out.p2.choices[i] = p2_choices[i];
+              out.p2.empirical[i] = 1.0 / p2_choices.size();
+              out.p2.nash[i] = 1.0 / p2_choices.size();
+            }
+          }
+        };
+        fill_skipped_output(p1_output);
+        fill_skipped_output(p2_output);
+        p1_battle_frames.updates.emplace_back(p1_output, p1_choice, p2_choice);
+        p2_battle_frames.updates.emplace_back(p2_output, p1_choice, p2_choice);
+      }
 
       if (print_search_outputs) {
         print("MATCH: " + std::to_string(RuntimeData::match_counter.load()),
@@ -647,11 +695,13 @@ void thread_fn(const ProgramArgs *args_ptr) {
       result = PKMN::result(adj_result);
     }
 
-    p1_battle_frames.result = result;
-    p2_battle_frames.result = result;
+    if (args.working_dir.has_value()) {
+      p1_battle_frames.result = result;
+      p2_battle_frames.result = result;
 
-    p1_battle_frame_buffer.write_frames(p1_battle_frames);
-    p2_battle_frame_buffer.write_frames(p2_battle_frames);
+      p1_battle_frame_buffer.write_frames(p1_battle_frames);
+      p2_battle_frame_buffer.write_frames(p2_battle_frames);
+    }
 
     switch (pkmn_result_type(result)) {
     case PKMN_RESULT_WIN: {
@@ -670,8 +720,9 @@ void thread_fn(const ProgramArgs *args_ptr) {
     }
   };
 
-  while (!RuntimeData::terminated &&
-         (RuntimeData::match_counter.fetch_add(1) < args.max_games)) {
+  while (!RuntimeData::terminated.load(std::memory_order_relaxed) &&
+         ((args.max_games == 0) ||
+          (RuntimeData::match_counter.fetch_add(1) < args.max_games))) {
 
     auto [p1_build_traj, p1_team_index] =
         RuntimeData::provider.get_trajectory(device);
@@ -684,10 +735,11 @@ void thread_fn(const ProgramArgs *args_ptr) {
 
     const auto s1 = play(p1_build_traj, p2_build_traj);
     auto s2 = 0;
-    if (!args.mirror_match) {
+    if (!args.mirror_match &&
+        !RuntimeData::terminated.load(std::memory_order_relaxed)) {
       s2 = play(p2_build_traj, p1_build_traj);
     }
-    if (!RuntimeData::terminated) {
+    if (!RuntimeData::terminated.load(std::memory_order_relaxed)) {
       record_match(s1, s2, args.mirror_match);
     }
     if (args.working_dir.has_value()) {
@@ -716,10 +768,11 @@ void progress_thread_fn(const ProgramArgs *args_ptr) {
   const auto &args = *args_ptr;
   while (true) {
     for (int s = 0; s < args.print_interval; ++s) {
-      if (RuntimeData::terminated) {
+      if (RuntimeData::terminated.load(std::memory_order_relaxed)) {
         return;
       }
-      if (RuntimeData::match_counter.load() >= args.max_games) {
+      if ((args.max_games > 0) &&
+          (RuntimeData::match_counter.load() >= args.max_games)) {
         return;
       }
       std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -727,30 +780,37 @@ void progress_thread_fn(const ProgramArgs *args_ptr) {
 
     print_status(args, false);
 
+    std::vector<RuntimeData::ThreadProgress> snap;
+    {
+      std::lock_guard<std::mutex> lock{RuntimeData::progress_mutex};
+      snap = RuntimeData::thread_progress;
+    }
     std::cout << "info: " << std::endl;
-    for (auto i = 0; i < args.threads; ++i) {
-      const auto &outputs = RuntimeData::battle_outputs[i];
-      std::cout << "\t" << i << ": " << RuntimeData::battle_lengths[i] << ", "
-                << "(" << outputs.first.empirical_value << "/"
-                << outputs.first.nash_value << " " << outputs.first.iterations
-                << "), " << "(" << outputs.second.empirical_value << "/"
-                << outputs.second.nash_value << " " << outputs.second.iterations
-                << ")";
+    for (size_t i = 0; i < snap.size(); ++i) {
+      const auto &tp = snap[i];
+      std::cout << "\t" << i << ": " << tp.battle_length << ", " << "("
+                << tp.p1_empirical << "/" << tp.p1_nash << " "
+                << tp.p1_iterations << "), " << "(" << tp.p2_empirical << "/"
+                << tp.p2_nash << " " << tp.p2_iterations << ")";
       std::cout << std::endl;
     }
   }
 }
 
 void handle_suspend(int signal) {
-  RuntimeData::suspended = !RuntimeData::suspended;
-  std::cout << (RuntimeData::suspended ? "Suspended." : "Resumed.")
-            << std::endl;
+  const bool next = !RuntimeData::suspended.load(std::memory_order_relaxed);
+  RuntimeData::suspended.store(next, std::memory_order_relaxed);
+  static constexpr char msg_s[] = "Suspended.\n";
+  static constexpr char msg_r[] = "Resumed.\n";
+  const auto _ = next ? write(STDOUT_FILENO, msg_s, sizeof(msg_s) - 1)
+                      : write(STDOUT_FILENO, msg_r, sizeof(msg_r) - 1);
+  (void)_;
 }
 
 void handle_terminate(int signal) {
-  RuntimeData::interrupted = true;
-  RuntimeData::terminated = true;
-  RuntimeData::suspended = false;
+  RuntimeData::interrupted.store(true, std::memory_order_relaxed);
+  RuntimeData::terminated.store(true, std::memory_order_relaxed);
+  RuntimeData::suspended.store(false, std::memory_order_relaxed);
 }
 
 void setup(auto &args) {
@@ -848,8 +908,7 @@ void setup(auto &args) {
   RuntimeData::provider.team_modify_prob = args.team_modify_prob;
   RuntimeData::provider.read_network_parameters();
 
-  RuntimeData::battle_lengths.resize(args.threads);
-  RuntimeData::battle_outputs.resize(args.threads);
+  RuntimeData::thread_progress.resize(args.threads);
 }
 
 void thread_fn_wrapper(ProgramArgs *args) {
@@ -884,8 +943,9 @@ int main(int argc, char **argv) {
     auto &st = SPRT::state;
     std::lock_guard<std::mutex> lock{st.m};
     if (st.verdict == SPRT::Verdict::None) {
-      st.verdict = RuntimeData::interrupted ? SPRT::Verdict::Interrupted
-                                            : SPRT::Verdict::Truncated;
+      st.verdict = RuntimeData::interrupted.load(std::memory_order_relaxed)
+                       ? SPRT::Verdict::Interrupted
+                       : SPRT::Verdict::Truncated;
     }
   }
   print_status(args, true);

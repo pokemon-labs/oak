@@ -9,7 +9,7 @@
 
 class mt19937 {
 private:
-  std::mt19937::result_type seed;
+  std::mt19937::result_type seed{};
   std::mt19937 engine;
   std::uniform_real_distribution<double> uniform_;
   std::uniform_int_distribution<uint64_t> uniform_64_;
@@ -25,7 +25,7 @@ public:
     return uniform_64_(engine);
   }
 
-  // Uniform random in (0, 1)
+  // Uniform random in [0, 1)
   double uniform() noexcept { return uniform_(engine); }
 
   // Random integer in [0, n)
@@ -39,13 +39,18 @@ public:
   template <typename Container>
   uint32_t sample_pdf(const Container &input) noexcept {
     double p = uniform();
+    uint32_t last_positive = 0;
     for (uint32_t i = 0; i < input.size(); ++i) {
-      p -= static_cast<double>(input[i]);
-      if (p <= 0) {
-        return i;
+      const double w = static_cast<double>(input[i]);
+      if (w > 0.0) {
+        last_positive = i;
+        p -= w;
+        if (p < 0.0) {
+          return i;
+        }
       }
     }
-    return 0;
+    return last_positive;
   }
 
   void discard(size_t n) { engine.discard(n); }
@@ -58,20 +63,21 @@ class fast_prng {
     return (x << k) | (x >> (32 - k));
   }
 
-  // Access the two 32-bit words stored in state_ptr
-  inline uint32_t &s0() noexcept {
-    return *reinterpret_cast<uint32_t *>(state_ptr);
-  }
-  inline uint32_t &s1() noexcept {
-    return *reinterpret_cast<uint32_t *>(state_ptr + 4);
-  }
-
   uint32_t next32() noexcept {
-    uint32_t result = rotl32(s0() + s1(), 9) + s0();
+    uint32_t state[2];
+    std::memcpy(state, state_ptr, sizeof(state));
+    uint32_t s0 = state[0];
+    uint32_t s1 = state[1];
 
-    s1() ^= s0();
-    s0() = rotl32(s0(), 13) ^ s1() ^ (s1() << 5);
-    s1() = rotl32(s1(), 28);
+    uint32_t result = rotl32(s0 + s1, 9) + s0;
+
+    s1 ^= s0;
+    s0 = rotl32(s0, 13) ^ s1 ^ (s1 << 5);
+    s1 = rotl32(s1, 28);
+
+    state[0] = s0;
+    state[1] = s1;
+    std::memcpy(state_ptr, state, sizeof(state));
 
     return result;
   }
@@ -88,6 +94,9 @@ public:
                       static_cast<uint32_t>(seed >> 32)};
     uint32_t seeds[2];
     seq.generate(seeds, seeds + 2);
+    if (seeds[0] == 0 && seeds[1] == 0) {
+      seeds[0] = 1;
+    }
     std::memcpy(buffer, seeds, 8);
   }
 
@@ -109,15 +118,18 @@ public:
 
   template <typename Container>
   int sample_pdf(const Container &input) noexcept {
-    while (true) {
-      double p = uniform();
-      for (int i = 0; i < static_cast<int>(input.size()); ++i) {
-        p -= static_cast<double>(input[i]);
-        if (p <= 0.0) {
+    double p = uniform();
+    int last_positive = 0;
+    for (int i = 0; i < static_cast<int>(input.size()); ++i) {
+      const double w = static_cast<double>(input[i]);
+      if (w > 0.0) {
+        last_positive = i;
+        p -= w;
+        if (p < 0.0) {
           return i;
         }
       }
-      // std::cerr << "sample_pdf retried\n";
     }
+    return last_positive;
   }
 };

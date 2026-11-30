@@ -1,6 +1,7 @@
 #include <search/util/softmax.h>
 #include <train/battle/compressed-frames.h>
 #include <util/argparse.h>
+#include <util/battle-frame-buffer.h>
 #include <util/cache-pool.h>
 #include <util/policy.h>
 #include <util/print.h>
@@ -11,17 +12,22 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <deque>
 #include <thread>
 
 #include <fcntl.h>
 #include <stdio.h>
+#include <unistd.h>
 
 struct ProgramArgs : public GenerateArgs {
   std::optional<uint64_t> &seed = kwarg("seed", "Global program seed");
   std::optional<std::string> &working_dir = kwarg("dir", "Save directory");
   size_t &threads =
       kwarg("threads", "Number of parallel self-play games to run")
-          .set_default(std::max(1u, std::thread::hardware_concurrency() - 1));
+          .set_default([]() {
+            const auto hw = std::thread::hardware_concurrency();
+            return hw > 1 ? hw - 1 : 1u;
+          }());
   size_t &max_battles =
       kwarg("max-battles",
             "Number of valid self-play games before program termination")
@@ -39,13 +45,7 @@ struct ProgramArgs : public GenerateArgs {
   bool &debug_print =
       kwarg("debug-print", "Enable verbose prints (debug build only)")
           .set_default(true);
-  bool &keep_node = kwarg("keep-node", "Use the applicable child node for the "
-                                       "next search instead of a new node.")
-                        .set_default(false);
 
-  bool &fast_search_for_partial_actions = flag(
-      "fast-search-for-partial-actions",
-      "Only perform a full search when both players have more than one action");
   double &fast_search_prob =
       kwarg("fast-search-prob",
             "Probability a search with only fast-budget is used")
@@ -66,8 +66,8 @@ struct ProgramArgs : public GenerateArgs {
 };
 
 namespace RuntimeData {
-bool terminated = false;
-bool suspended = false;
+std::atomic<bool> terminated{false};
+std::atomic<bool> suspended{false};
 std::string start_datetime = get_current_datetime();
 // filenames
 std::atomic<size_t> battle_buffer_counter{};
@@ -77,10 +77,9 @@ std::atomic<size_t> battle_counter{};
 std::atomic<size_t> frame_counter{};
 std::atomic<size_t> traj_counter{};
 std::atomic<size_t> update_counter{};
-std::atomic<size_t> update_with_node_counter{};
 // teams
 TeamBuilding::Provider provider;
-std::vector<size_t> battle_lengths;
+std::deque<std::atomic<size_t>> battle_lengths;
 std::atomic<size_t> thread_id{};
 // caches
 CachePool cache_pool;
@@ -125,31 +124,13 @@ void generate(const ProgramArgs *args_ptr, uint64_t seed) {
 
   const size_t training_frames_target_size = args.buffer_size << 20;
   const size_t thread_frame_buffer_size = (args.buffer_size + 1) << 20;
-  auto buffer = new char[thread_frame_buffer_size]{};
-  // auto battle_buffer = BattleFrameBuffer{thread_frame_buffer_size};
-  size_t frame_buffer_write_index = 0;
+  auto battle_buffer = BattleFrameBuffer{thread_frame_buffer_size};
   // These are generated slowly so a vector is fine
   std::vector<Train::Build::Trajectory> build_buffer{};
 
-  const auto save_battle_buffer_to_disk = [&buffer, thread_frame_buffer_size,
-                                           &frame_buffer_write_index, &args]() {
-    if (frame_buffer_write_index == 0) {
-      return;
-    }
-    const auto filename =
-        std::to_string(RuntimeData::battle_buffer_counter.fetch_add(1)) +
-        ".battle.data";
-    const auto full_path =
-        std::filesystem::path{args.working_dir.value()} / filename;
-    std::ofstream out(full_path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      std::cerr << "Failed to write buffer to " << full_path << '\n';
-      return;
-    }
-    out.write(reinterpret_cast<const char *>(buffer),
-              static_cast<std::streamsize>(frame_buffer_write_index));
-    std::memset(buffer, 0, thread_frame_buffer_size);
-    frame_buffer_write_index = 0;
+  const auto save_battle_buffer_to_disk = [&battle_buffer, &args]() {
+    battle_buffer.save_to_disk(std::filesystem::path{args.working_dir.value()},
+                               RuntimeData::battle_buffer_counter);
   };
 
   const auto save_build_buffer_to_disk = [&build_buffer, &args]() {
@@ -233,37 +214,32 @@ void generate(const ProgramArgs *args_ptr, uint64_t seed) {
 
     Train::Battle::CompressedFrames training_frames{battle};
 
-    battle_length = 0;
+    battle_length.store(0, std::memory_order_relaxed);
     try {
 
       while (!pkmn_result_type(result)) {
 
+        const size_t cur_len = battle_length.load(std::memory_order_relaxed);
         if ((args.max_battle_length >= 1) &&
-            (battle_length >= args.max_battle_length)) {
+            (cur_len >= static_cast<size_t>(args.max_battle_length))) {
           throw std::runtime_error{"Max episode length exceeded"};
         }
 
-        while (RuntimeData::suspended) {
+        while (RuntimeData::suspended.load(std::memory_order_relaxed)) {
           std::this_thread::sleep_for(std::chrono::seconds(1));
         }
 
-        if (RuntimeData::terminated) {
+        if (RuntimeData::terminated.load(std::memory_order_relaxed)) {
           save_battle_buffer_to_disk();
           save_build_buffer_to_disk();
-          delete[] buffer;
           return;
         }
 
         // debug_print(PKMN::battle_data_to_string(battle, durations));
 
-        const auto [p1_choices, p2_choices] = PKMN::choices(battle, result);
-
-        const bool use_fast =
-            (device.uniform() < args.fast_search_prob) ||
-            (args.fast_search_for_partial_actions &&
-             (p1_choices.size() == 1 && p2_choices.size() == 1));
+        const bool use_fast = (device.uniform() < args.fast_search_prob);
         budget = Search::Parse::budget(
-            ((battle_length == 0) && skip_battle)
+            ((cur_len == 0) && skip_battle)
                 ? args.t1_budget.value()
                 : (use_fast ? args.fast_budget.value() : args.budget));
         policy_options.mode =
@@ -274,7 +250,7 @@ void generate(const ProgramArgs *args_ptr, uint64_t seed) {
         output = RuntimeSearch::run(
             device, battle, PKMN::durations(options), budget, params, heap,
             eval, output, live_options, p1_cache.get(), p2_cache.get());
-        if (battle_length == 0) {
+        if (cur_len == 0) {
           p1_matchup = output.empirical_value;
           p2_matchup = 1 - output.empirical_value;
           if (skip_battle) {
@@ -304,8 +280,9 @@ void generate(const ProgramArgs *args_ptr, uint64_t seed) {
         heap.reset();
         RuntimeData::update_counter.fetch_add(1);
 
-        ++battle_length;
-        debug_print("update: " + std::to_string(battle_length));
+        const size_t next_len =
+            battle_length.fetch_add(1, std::memory_order_relaxed) + 1;
+        debug_print("update: " + std::to_string(next_len));
       }
     } catch (const std::exception &e) {
       std::cout << e.what() << std::endl;
@@ -320,17 +297,15 @@ void generate(const ProgramArgs *args_ptr, uint64_t seed) {
       // battle
       training_frames.result = result;
 
-      const auto n_bytes_frames = training_frames.n_bytes();
-      training_frames.write(buffer + frame_buffer_write_index);
-      frame_buffer_write_index += n_bytes_frames;
+      battle_buffer.write_frames(training_frames);
       // data
       RuntimeData::frame_counter.fetch_add(training_frames.updates.size());
       RuntimeData::battle_counter.fetch_add(1);
       if ((args.max_battles > 0) &&
           RuntimeData::battle_counter.load() >= args.max_battles) {
-        RuntimeData::terminated = true;
+        RuntimeData::terminated.store(true, std::memory_order_relaxed);
       }
-      if (frame_buffer_write_index >= training_frames_target_size) {
+      if (battle_buffer.write_index >= training_frames_target_size) {
         save_battle_buffer_to_disk();
       }
       //
@@ -360,11 +335,11 @@ void print_thread_fn(const ProgramArgs *args_ptr) {
   size_t battles_done = 0;
   size_t traj_done = 0;
   while (true) {
-    while (RuntimeData::suspended) {
+    while (RuntimeData::suspended.load(std::memory_order_relaxed)) {
       std::this_thread::sleep_for(std::chrono::seconds{1});
     }
     for (int i = 0; i < args.print_interval; ++i) {
-      if (RuntimeData::terminated) {
+      if (RuntimeData::terminated.load(std::memory_order_relaxed)) {
         return;
       }
       std::this_thread::sleep_for(std::chrono::seconds{1});
@@ -380,14 +355,8 @@ void print_thread_fn(const ProgramArgs *args_ptr) {
       std::cout << (traj_more - traj_done) / (float)args.print_interval
                 << " build traj./sec." << std::endl;
     }
-    if (args.keep_node) {
-      double keep_node_ratio =
-          (double)RuntimeData::update_with_node_counter.load() /
-          (double)RuntimeData::update_counter.load();
-      std::cout << "keep node ratio: " << keep_node_ratio << std::endl;
-    }
     if (args.max_battles > 0) {
-      const auto progress = (double)frames_more / args.max_battles * 100;
+      const auto progress = (double)battles_more / args.max_battles * 100;
       std::cout << "progress: " << progress << "%" << std::endl;
     }
 
@@ -396,8 +365,8 @@ void print_thread_fn(const ProgramArgs *args_ptr) {
     traj_done = traj_more;
 
     std::cout << "Episode Lengths: ";
-    for (const auto len : RuntimeData::battle_lengths) {
-      std::cout << len << ' ';
+    for (const auto &len : RuntimeData::battle_lengths) {
+      std::cout << len.load(std::memory_order_relaxed) << ' ';
     }
     std::cout << std::endl;
   }
@@ -450,19 +419,25 @@ void setup(const auto &args) {
   RuntimeData::provider.read_network_parameters();
 
   // stats
-  RuntimeData::battle_lengths.resize(args.threads);
+  RuntimeData::battle_lengths.clear();
+  for (size_t i = 0; i < args.threads; ++i) {
+    RuntimeData::battle_lengths.emplace_back(0);
+  }
 }
 
 void handle_suspend(int signal) {
-  RuntimeData::suspended = !RuntimeData::suspended;
-  std::cout << (RuntimeData::suspended ? "Suspended. Ctrl + Z to resume."
-                                       : "Resumed.")
-            << std::endl;
+  const bool next = !RuntimeData::suspended.load(std::memory_order_relaxed);
+  RuntimeData::suspended.store(next, std::memory_order_relaxed);
+  static constexpr char msg_s[] = "Suspended. Ctrl + Z to resume.\n";
+  static constexpr char msg_r[] = "Resumed.\n";
+  const auto _ = next ? write(STDOUT_FILENO, msg_s, sizeof(msg_s) - 1)
+                      : write(STDOUT_FILENO, msg_r, sizeof(msg_r) - 1);
+  (void)_;
 }
 
 void handle_terminate(int signal) {
-  RuntimeData::terminated = true;
-  RuntimeData::suspended = false;
+  RuntimeData::terminated.store(true, std::memory_order_relaxed);
+  RuntimeData::suspended.store(false, std::memory_order_relaxed);
 }
 
 int main(int argc, char **argv) {

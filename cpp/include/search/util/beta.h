@@ -1,8 +1,8 @@
 #pragma once
 
 template <class RNG> double gamma_sample(double a, RNG &rng) {
-  static std::normal_distribution<double> norm(0.0, 1.0);
-  static std::uniform_real_distribution<double> uni(0.0, 1.0);
+  thread_local std::normal_distribution<double> norm(0.0, 1.0);
+  thread_local std::uniform_real_distribution<double> uni(0.0, 1.0);
 
   if (a < 1.0) {
     // boost trick

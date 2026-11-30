@@ -70,30 +70,35 @@ inline std::array<double, 9> get_policy(const auto &side, const auto &options) {
   }
 
   if (options.temp != 1) {
-    double sum = 0;
-    for (auto &x : policy) {
-      x = std::pow(x, options.temp);
-      sum += x;
+    if (options.temp <= 0) {
+      throw std::runtime_error{"RuntimePolicy: temp must be > 0"};
     }
-    for (auto &x : policy) {
-      x /= sum;
+    double sum = 0;
+    for (uint8_t i = 0; i < side.k; ++i) {
+      policy[i] = std::pow(policy[i], options.temp);
+      sum += policy[i];
+    }
+    if (sum > 0) {
+      for (uint8_t i = 0; i < side.k; ++i) {
+        policy[i] /= sum;
+      }
     }
   }
 
   double sum = 0;
-  for (auto &x : policy) {
-    if (x < options.min) {
-      x = 0;
+  for (uint8_t i = 0; i < side.k; ++i) {
+    if (policy[i] < options.min) {
+      policy[i] = 0;
     }
-    sum += x;
+    sum += policy[i];
   }
   if (sum == 0) {
     MCTS::print_side(side);
     throw std::runtime_error{"RuntimePolicy: zero policy, mode: " +
                              options.mode};
   }
-  for (auto &x : policy) {
-    x /= sum;
+  for (uint8_t i = 0; i < side.k; ++i) {
+    policy[i] /= sum;
   }
 
   return policy;
@@ -163,7 +168,8 @@ inline double get_value(const auto &output, const auto &options) {
       break;
     }
     default: {
-      throw std::runtime_error{"RuntimePolicy: invalid mode char: " + word[0]};
+      throw std::runtime_error{"RuntimePolicy: invalid mode char: " +
+                               std::string{word[0]}};
     }
     }
   }
@@ -190,22 +196,19 @@ struct JointValueHistory {
   }
 
   PKMN::Result check_for_consensus(size_t n, double ff) const {
-    if (ff == 0.0) {
+    if (n == 0 || ff == 0.0) {
       return PKMN::Result::None;
     }
     if (data.size() < n) {
       return PKMN::Result::None;
     }
-    // positive iff both outputs agree the score is outside ff threshold
-    std::vector<int> witnesses{};
-    std::transform(data.end() - n, data.end(), std::back_inserter(witnesses),
-                   [ff](const auto &x) {
-                     int a = inverse_sigmoid(x.first) / ff;
-                     int b = inverse_sigmoid(x.second) / ff;
-                     return a * b;
-                   });
-    if (std::all_of(witnesses.begin(), witnesses.end(),
-                    [](auto w) { return w > 0; })) {
+    const bool consensus =
+        std::all_of(data.end() - n, data.end(), [ff](const auto &x) {
+          const double a = inverse_sigmoid(x.first);
+          const double b = inverse_sigmoid(x.second);
+          return (a >= ff && b >= ff) || (a <= -ff && b <= -ff);
+        });
+    if (consensus) {
       if (data.back().first > .5) {
         return PKMN::Result::Win;
       } else {

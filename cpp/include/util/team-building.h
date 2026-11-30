@@ -192,8 +192,7 @@ struct Provider {
     } else {
       // loading each time allows the network params to be updated at runtime
       NN::Build::Network build_network{};
-      auto [file, fd] = FileLock::try_open_file(network_path);
-      FileLock::FdGuard guard{fd};
+      auto [guard, file] = FileLock::try_open_file(network_path);
 
       const auto trajectory =
           TeamBuilding::rollout_build_network(device, build_network, team);
