@@ -225,7 +225,8 @@ public:
       }
       if (tag == "start")
         started_ = true;
-      if (tag == "player" && p.size() > 3 && (p[2] == "p1" || p[2] == "p2")) {
+      if (tag == "player" && p.size() > 3 && !p[3].empty() &&
+          (p[2] == "p1" || p[2] == "p2")) {
         names_.player[p[2] == "p1" ? 0 : 1] = std::string(p[3]);
       }
       if (tag == "teamsize" && p.size() > 3 && (p[2] == "p1" || p[2] == "p2")) {

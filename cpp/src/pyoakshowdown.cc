@@ -17,7 +17,9 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -46,19 +48,42 @@ SetTuple to_tuple(const Set &s) {
 }
 
 Set from_tuple(const SetTuple &t) {
+  const int sp = std::get<0>(t);
+  const int lvl = std::get<1>(t);
+  if (sp < 1 || sp > int(PKMN::Data::Species::Mew)) {
+    throw std::invalid_argument("invalid species id: " + std::to_string(sp));
+  }
+  if (lvl < 1 || lvl > 100) {
+    throw std::invalid_argument("invalid level: " + std::to_string(lvl));
+  }
   Set s{};
-  s.species = PKMN::Data::Species(std::get<0>(t));
-  s.level = uint8_t(std::get<1>(t));
+  s.species = PKMN::Data::Species(sp);
+  s.level = uint8_t(lvl);
   for (int i = 0; i < 4; i++) {
-    s.moves[i] = PKMN::Data::Move(std::get<2>(t)[i]);
+    const int mv = std::get<2>(t)[i];
+    if (mv < 0 || mv > int(PKMN::Data::Move::Struggle)) {
+      throw std::invalid_argument("invalid move id: " + std::to_string(mv));
+    }
+    s.moves[i] = PKMN::Data::Move(mv);
   }
   return s;
 }
 
+void validate_ratio(double ratio) {
+  if (!(ratio > 0.0 && ratio <= 1.0)) {
+    throw std::invalid_argument("ratio must be in (0, 1]");
+  }
+}
+
 std::vector<Team> teams_from(const std::vector<std::vector<SetTuple>> &in) {
   std::vector<Team> out;
+  out.reserve(in.size());
   for (const auto &team : in) {
+    if (team.empty() || team.size() > 6) {
+      throw std::invalid_argument("each team must have 1 to 6 sets");
+    }
     Team t;
+    t.reserve(team.size());
     for (const auto &s : team) {
       t.push_back(from_tuple(s));
     }
@@ -211,10 +236,16 @@ PYBIND11_MODULE(pyoakshowdown, m) {
                    "A team pool and its prior: rank decay over the pool's "
                    "order (`ratio`: the last team's weight over the first's).")
       .def(py::init([](const std::string &path, double ratio) {
+             validate_ratio(ratio);
              size_t errors = 0;
              std::vector<Team> teams = Showdown::load_any_teams(path, errors);
              if (teams.empty()) {
                throw std::runtime_error("no teams in " + path);
+             }
+             for (const Team &t : teams) {
+               if (t.empty() || t.size() > 6) {
+                 throw std::invalid_argument("each team must have 1 to 6 sets");
+               }
              }
              return Pool(std::move(teams), ratio);
            }),
@@ -223,6 +254,7 @@ PYBIND11_MODULE(pyoakshowdown, m) {
            "team.")
       .def(py::init([](const std::vector<std::vector<SetTuple>> &teams,
                        double ratio) {
+             validate_ratio(ratio);
              if (teams.empty()) {
                throw std::runtime_error("no teams");
              }
@@ -245,7 +277,18 @@ PYBIND11_MODULE(pyoakshowdown, m) {
           "set_prior",
           [](Pool &p, const std::vector<double> &w) {
             if (w.size() != p.teams.size()) {
-              throw std::runtime_error("one weight per team");
+              throw std::invalid_argument("one weight per team");
+            }
+            double total = 0.0;
+            for (double x : w) {
+              if (!std::isfinite(x) || x < 0.0) {
+                throw std::invalid_argument(
+                    "prior weights must be finite and non-negative");
+              }
+              total += x;
+            }
+            if (!(total > 0.0)) {
+              throw std::invalid_argument("prior weights must sum to > 0");
             }
             p.set_prior(w);
           },
