@@ -108,7 +108,9 @@ class _Config:
             help="Defaults to $ARENA_BOT_TOKEN, so the token stays off the command line",
         )
         parser.add_argument("--ps-avatar", default=None)
-        parser.add_argument("--bot-mode", required=True, choices=[e.name for e in BotModes])
+        parser.add_argument(
+            "--bot-mode", required=True, choices=[e.name for e in BotModes]
+        )
         parser.add_argument(
             "--user-to-challenge",
             default=None,
@@ -132,7 +134,9 @@ class _Config:
             action="store_true",
             help="Quantize the network eval and its side caches",
         )
-        parser.add_argument("--bandit", type=str, default="ucb-1.0", help="Oak bandit algorithm")
+        parser.add_argument(
+            "--bandit", type=str, default="ucb-1.0", help="Oak bandit algorithm"
+        )
         parser.add_argument(
             "--matrix-ucb",
             type=str,
@@ -243,7 +247,12 @@ class _Config:
         self.skip_bayes = args.skip_bayes
         self.skip_monochoice = args.skip_monochoice
         # side caches only exist for network evals
-        self.side_cache = not args.no_side_cache and self.eval not in (None, "fp", "mc", "montecarlo")
+        self.side_cache = not args.no_side_cache and self.eval not in (
+            None,
+            "fp",
+            "mc",
+            "montecarlo",
+        )
         assert not (
             self.skip_bayes and self.policy == Policy.bayesian_nash
         ), "--skip-bayes with --policy bayesian_nash"
@@ -262,7 +271,9 @@ class _Config:
         self.log_level = args.log_level
         self.seed = args.seed
         if self.bot_mode == BotModes.challenge_user:
-            assert self.user_to_challenge is not None, "challenge_user needs --user-to-challenge"
+            assert (
+                self.user_to_challenge is not None
+            ), "challenge_user needs --user-to-challenge"
 
 
 Config = _Config()

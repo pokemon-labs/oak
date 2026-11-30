@@ -117,7 +117,13 @@ def search_cell(battle, durations, caches, budget: str) -> dict:
     if caches is not None:
         kwargs = {"p1_cache": caches[0], "p2_cache": caches[1]}
     output = oak.search.run(
-        battle, durations, oak.search.parse_budget(budget), bandit, heap, thread_eval(), **kwargs
+        battle,
+        durations,
+        oak.search.parse_budget(budget),
+        bandit,
+        heap,
+        thread_eval(),
+        **kwargs,
     )
     out = output_to_dict(output)
     out["duration"] = int((time.perf_counter() - start) * 1000)
@@ -184,7 +190,9 @@ class Search:
         self.foe = Types([_label(g) for g in foe], foe_w)
 
         # the grid by absolute side: rows p1's types, columns p2's
-        self.p1, self.p2 = (self.ours, self.foe) if self.us == 0 else (self.foe, self.ours)
+        self.p1, self.p2 = (
+            (self.ours, self.foe) if self.us == 0 else (self.foe, self.ours)
+        )
         self.durations = worlds[0].durations
         self.battles: dict[tuple[int, int], oak.Battle] = {}
         for i in range(self.ours.n):
@@ -200,7 +208,10 @@ class Search:
         if caches is not None:
             ev = thread_eval()
             for pair, b in self.battles.items():
-                self.caches[pair] = (caches.get(ev, b.side(0), True), caches.get(ev, b.side(1), True))
+                self.caches[pair] = (
+                    caches.get(ev, b.side(0), True),
+                    caches.get(ev, b.side(1), True),
+                )
         self.outputs: dict[tuple[int, int], dict] = {}
 
     def cell(self, ours: int, foe: int) -> tuple[int, int]:
@@ -214,7 +225,13 @@ class Search:
         start = time.perf_counter()
         ex = _get_executor()
         futures = {
-            ex.submit(search_cell, self.battles[pair], self.durations, self.caches.get(pair), self.budget): pair
+            ex.submit(
+                search_cell,
+                self.battles[pair],
+                self.durations,
+                self.caches.get(pair),
+                self.budget,
+            ): pair
             for pair in self.indices()
         }
         for future, pair in futures.items():
@@ -260,7 +277,9 @@ class Search:
         matrices = {}
         for i, j in self.indices():
             out = self.outputs[(i, j)]
-            matrices[(i, j)] = np.asarray(out["empirical_matrix"])[: self.p1_actions[i], : self.p2_actions[j]]
+            matrices[(i, j)] = np.asarray(out["empirical_matrix"])[
+                : self.p1_actions[i], : self.p2_actions[j]
+            ]
         start = time.perf_counter()
         p1_avg, p2_avg, _, _ = bayes_nash.Solver(p1, p2, matrices).run(10000, 1.0, 1.0)
         logger.debug(
@@ -282,7 +301,11 @@ class Search:
         out = self.outputs[cell]
         k = out["m"] if self.us == 0 else out["n"]
         choices = out[f"{prefix}_choices"][:k]
-        policy = process_policy(self.ours.strategies[0][Config.policy][:k], Config.policy_min, Config.policy_temp)
+        policy = process_policy(
+            self.ours.strategies[0][Config.policy][:k],
+            Config.policy_min,
+            Config.policy_temp,
+        )
         mapped = self.client.engine_choices(self.battles[cell])
         w = np.zeros(self.client.n)
         taken = set()
@@ -291,8 +314,14 @@ class Search:
                 w[i] = policy[choices.index(c)]
                 taken.add(c)
         if w.sum() <= 0:
-            logger.warning(f"no option has weight: options {mapped}, search choices {choices}")
-            w = np.array([1.0 if c >= 0 else 0.0 for c in mapped]) if any(c >= 0 for c in mapped) else np.ones(len(w))
+            logger.warning(
+                f"no option has weight: options {mapped}, search choices {choices}"
+            )
+            w = (
+                np.array([1.0 if c >= 0 else 0.0 for c in mapped])
+                if any(c >= 0 for c in mapped)
+                else np.ones(len(w))
+            )
         return w / w.sum()
 
     def summary(self) -> str:

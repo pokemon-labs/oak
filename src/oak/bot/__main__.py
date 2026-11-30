@@ -87,7 +87,11 @@ class PSWebsocketClient:
 
     @classmethod
     async def create(
-        cls, username: str, password: str | None, address: str, login_address: str | None
+        cls,
+        username: str,
+        password: str | None,
+        address: str,
+        login_address: str | None,
     ) -> "PSWebsocketClient":
         self = cls()
         self.username = username
@@ -112,7 +116,9 @@ class PSWebsocketClient:
     async def send_message(self, room: str, message_list: list[str]) -> None:
         assert self.websocket is not None
         msg = room + "|" + "|".join(message_list)
-        logger.debug(f"send: {msg}" if not msg.startswith("|/trn") else "send: /trn ...")
+        logger.debug(
+            f"send: {msg}" if not msg.startswith("|/trn") else "send: /trn ..."
+        )
         await self.websocket.send(msg)
         self.last_message = msg
 
@@ -157,12 +163,21 @@ class PSWebsocketClient:
         if self.password is None:
             resp = requests.post(
                 self.login_uri,
-                data={"act": "getassertion", "userid": self.username, "challstr": combined},
+                data={
+                    "act": "getassertion",
+                    "userid": self.username,
+                    "challstr": combined,
+                },
             )
         else:
             resp = requests.post(
                 self.login_uri,
-                data={"act": "login", "name": self.username, "pass": self.password, "challstr": combined},
+                data={
+                    "act": "login",
+                    "name": self.username,
+                    "pass": self.password,
+                    "challstr": combined,
+                },
             )
         if resp.status_code != 200:
             raise LoginError(f"HTTP {resp.status_code}: {resp.content}")
@@ -194,7 +209,9 @@ class PSWebsocketClient:
                 if details.get("avatar") == avatar:
                     logger.info(f"avatar set to {avatar}")
                 else:
-                    logger.warning(f"could not set avatar to {avatar}, got {details.get('avatar')}")
+                    logger.warning(
+                        f"could not set avatar to {avatar}, got {details.get('avatar')}"
+                    )
                 break
 
     async def challenge_user(self, target: str, fmt: Format) -> None:
@@ -272,7 +289,9 @@ async def _get_battle_tag_and_opponent(recv: Recv) -> tuple[str, str, str]:
 class Battle:
     """One battle's Client, its game's side caches, and what's been sent."""
 
-    def __init__(self, tag: str, opponent: str, pool: oak.showdown.Pool, rng: random.Random) -> None:
+    def __init__(
+        self, tag: str, opponent: str, pool: oak.showdown.Pool, rng: random.Random
+    ) -> None:
         self.tag = tag
         self.opponent = opponent
         self.pool = pool
@@ -289,7 +308,9 @@ class Battle:
 
     def fail(self, where: str, e: Exception) -> None:
         if not self.broken:
-            logger.error(f"{self.tag}: client failed in {where}, playing on with /choose default: {e!r}")
+            logger.error(
+                f"{self.tag}: client failed in {where}, playing on with /choose default: {e!r}"
+            )
             logger.debug(traceback.format_exc())
         self.broken = True
 

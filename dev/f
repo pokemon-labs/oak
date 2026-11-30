@@ -8,5 +8,6 @@ clang-format -i \
     cpp/include/encode/battle/*.h cpp/include/encode/build/*.h \
     cpp/include/format/*.h cpp/include/format/cart/*.h cpp/include/format/ou/*.h  cpp/include/format/random-battles/*.h \
     cpp/include/teams/*.h \
+    cpp/include/showdown/*.h cpp/include/determinize/*.h cpp/tests/showdown/*.cc \
     cpp/include/util/*.h;
-black src/oak/*.py  src/oak/scripts/*.py setup.py
+black src/oak/*.py  src/oak/scripts/*.py src/oak/bot/*.py dev/check-showdown-py.py setup.py

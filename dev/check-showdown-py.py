@@ -33,7 +33,9 @@ import oak.showdown as sd
 
 def main():
     dump = sys.argv[1]
-    pool = sd.Pool(sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser("~/teams1500"))
+    pool = sd.Pool(
+        sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser("~/teams1500")
+    )
     worlds = int(sys.argv[3]) if len(sys.argv) > 3 else 4
     every = int(sys.argv[4]) if len(sys.argv) > 4 else 10
     rng = random.Random(1)
@@ -58,7 +60,14 @@ def main():
             n["options a world doesn't allow"] += sum(x < 0 for x in ec)
             if n["decisions"] % every or w:
                 continue
-            out = search.run(world.battle, world.durations, search.Iterations(64), bandit, search.Node(), eval_)
+            out = search.run(
+                world.battle,
+                world.durations,
+                search.Iterations(64),
+                bandit,
+                search.Node(),
+                eval_,
+            )
             ours = out.p1 if c.viewer == 0 else out.p2
             choices = list(ours.choices)[: ours.k]
             n["searches"] += 1
@@ -68,7 +77,9 @@ def main():
             own = world.own(pool)
             mine = own.guess(rng.getrandbits(64))
             b = own.battle(mine)
-            search.run(b, world.durations, search.Iterations(16), bandit, search.Node(), eval_)
+            search.run(
+                b, world.durations, search.Iterations(16), bandit, search.Node(), eval_
+            )
             n["own: searches"] += 1
             n["own: matching teams"] += own.matches()
 
