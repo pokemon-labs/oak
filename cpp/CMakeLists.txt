@@ -103,6 +103,14 @@ target_link_libraries(pyoaklog PRIVATE libpkmn_client pybind11::module)
 set_target_properties(pyoaklog PROPERTIES PREFIX "" SUFFIX ".so")
 set_target_properties(pyoaklog PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# oak.showdown: the Showdown client, pool and sampler (header-only; links
+# libpkmn's chance build, as pyoak, for the choice lists).
+add_library(pyoakshowdown SHARED src/pyoakshowdown.cc)
+target_include_directories(pyoakshowdown PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(pyoakshowdown PRIVATE libpkmn_chance pybind11::module)
+set_target_properties(pyoakshowdown PROPERTIES PREFIX "" SUFFIX ".so")
+set_target_properties(pyoakshowdown PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 # Showdown tracking checkers (tests/showdown/): one standalone program per
 # file, outside `all`; `make showdown-checks` builds them. They link the
 # client (-Dlog) build for self-play logs.

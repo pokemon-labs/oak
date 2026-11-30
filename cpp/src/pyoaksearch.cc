@@ -440,6 +440,19 @@ PYBIND11_MODULE(pyoaksearch, m) {
   m.attr("side_cache_thread_safe") = NN::Battle::disable_live_cache;
 
   py::class_<CachePool>(m, "CachePool")
+      .def(py::init<>())
+      .def("__len__",
+           [](CachePool &cache_pool) {
+             auto lock = std::unique_lock{cache_pool.mutex};
+             return cache_pool.caches.size();
+           })
+      .def(
+          "clear",
+          [](CachePool &cache_pool) {
+            auto lock = std::unique_lock{cache_pool.mutex};
+            cache_pool.caches.clear();
+          },
+          "Drop every cache (searches holding one keep it alive).")
       .def(
           "get",
           [](CachePool &cache_pool, Search::Eval &eval,
