@@ -78,6 +78,7 @@ enum BoostReason : uint8_t {
   BoostAcc,
   BoostEva
 };
+enum CureReason : uint8_t { CureMessage, CureSilent };
 enum ActivateReason : uint8_t {
   ActBide,
   ActConfusion,
@@ -530,15 +531,20 @@ private:
       return;
     if (v.thrashing())
       d.set_attacking(d.attacking() + 1);
-    if (v.binding())
-      d.set_binding(d.binding() + 1);
   }
 
   // Mechanics.faint
   void faint(uint8_t s) {
     const uint8_t o = 1 - s;
     side(s).stored().hp = 0;
-    dur(s).set_binding(0);
+    side(s).stored().status = D::Status::None;
+    side(s).active.volatiles = {};
+    PKMN::Duration &d = dur(s);
+    d.set_sleep(0, 0);
+    d.set_confusion(0);
+    d.set_disable(0);
+    d.set_attacking(0);
+    d.set_binding(0);
     dur(o).set_binding(0);
     side(s).last_used_move = bk::Move::None;
     side(o).last_used_move = bk::Move::None;
@@ -752,6 +758,7 @@ private:
     if (uint8_t(p.status) == bk::TOX)
       p.status = D::Status(bk::PSN);
     od.active.volatiles.set_binding(false);
+    dur(opp).set_binding(0);
   }
 
   void damage(const Obs &o, bool is_damage) {
@@ -886,11 +893,13 @@ private:
     }
     // A Mimic'd move: the active's slot where the stored Pokémon has Mimic.
     int mimic = -1;
-    for (int j = 0; j < 4; j++) {
-      if (sd.active.moves[j].id != bk::Move::Mimic &&
-          sd.stored().moves[j].id == bk::Move::Mimic) {
-        mimic = j;
-        break;
+    if (!v.transform()) {
+      for (int j = 0; j < 4; j++) {
+        if (sd.active.moves[j].id != bk::Move::Mimic &&
+            sd.stored().moves[j].id == bk::Move::Mimic) {
+          mimic = j;
+          break;
+        }
       }
     }
     const bool from_mimic = mimic >= 0 && sd.active.moves[mimic].id == m;
@@ -1153,7 +1162,7 @@ private:
 
   void curestatus(const Obs &o) {
     const uint8_t s = side_of(o.u8(0));
-    const bool from_haze = prev() && prev()->type == ArgType::ClearAllBoost;
+    const bool from_haze = o.u8(2) == bk::CureSilent;
     if (bk::is_sleep(uint8_t(side(s).stored().status)) && !from_haze) {
       // waking up takes the turn: its click (Fight) never shows
       hide_click(s);
@@ -1288,6 +1297,14 @@ private:
       }
       if (!slot) {
         // a move not seen yet
+        if (!v.transform() && m != bk::Move::None) {
+          reveal(sd.stored().moves, m);
+          reveal(sd.active.moves, m);
+          for (uint8_t j = 0; j < 4 && !slot; j++) {
+            if (a.moves[j].id == m)
+              slot = uint8_t(j + 1);
+          }
+        }
         for (uint8_t j = 0; j < 4 && !slot; j++) {
           if (a.moves[j].id == bk::Move::None)
             slot = uint8_t(j + 1);

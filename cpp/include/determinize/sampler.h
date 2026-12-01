@@ -156,19 +156,14 @@ struct Seen {
   uint8_t us;
   std::array<bool, 7> pokemon{};
   std::array<std::array<sampler::D, 4>, 7> used{};
+  bool transformed = false;
+  sampler::D mimicked = sampler::D::None;
 
   explicit Seen(uint8_t p) : us(p) {}
 
-  void note(const Obs &x) {
-    const uint8_t id = x.data[0];
-    if ((x.type != ArgType::Switch && x.type != ArgType::Move) || !id ||
-        ident_player(id) != us)
+  void record(uint8_t s, sampler::D m) {
+    if (m == sampler::D::None || m == sampler::D::Struggle)
       return;
-    const uint8_t s = ident_slot(id);
-    pokemon[s] = true;
-    if (x.type != ArgType::Move)
-      return;
-    const auto m = sampler::D(x.data[1]);
     auto &u = used[s];
     if (sampler::has(u, m))
       return;
@@ -177,6 +172,58 @@ struct Seen {
         slot = m;
         break;
       }
+    }
+  }
+
+  void note(const Obs &x) {
+    switch (x.type) {
+    case ArgType::Switch:
+    case ArgType::Faint:
+    case ArgType::Transform:
+    case ArgType::Start:
+    case ArgType::Move:
+      break;
+    default:
+      return;
+    }
+    const uint8_t id = x.data[0];
+    if (!id || ident_player(id) != us)
+      return;
+    const uint8_t s = ident_slot(id);
+    switch (x.type) {
+    case ArgType::Switch:
+      pokemon[s] = true;
+      transformed = false;
+      mimicked = sampler::D::None;
+      return;
+    case ArgType::Faint:
+      transformed = false;
+      mimicked = sampler::D::None;
+      return;
+    case ArgType::Transform:
+      transformed = true;
+      mimicked = sampler::D::None;
+      return;
+    case ArgType::Start:
+      if (x.data[1] == Showdown::reason::START_MIMIC) {
+        mimicked = sampler::D(x.data[2]);
+      } else if (x.data[1] == Showdown::reason::START_DISABLE) {
+        const auto m = sampler::D(x.data[2]);
+        if (!transformed && m != mimicked)
+          record(s, m);
+      }
+      return;
+    case ArgType::Move: {
+      pokemon[s] = true;
+      if (x.data[3] != 0 || transformed)
+        return;
+      const auto m = sampler::D(x.data[1]);
+      if (m != mimicked)
+        record(s, m);
+      return;
+    }
+    default:
+      return;
     }
   }
 

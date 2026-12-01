@@ -8,3 +8,5 @@ pkmn-showdown.lib
 /src/oak_lab.egg-info/
 /src/oak/_bin
 /src/oak/_native
+.env
+/.arena/

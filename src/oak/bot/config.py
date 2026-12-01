@@ -21,7 +21,6 @@ class Policy(Enum):
 class Selection(Enum):
     sample = auto()
     argmax = auto()
-    # argmax sample from empirical is the same as 'sample' sample from argmax
 
 
 class CustomFormatter(logging.Formatter):
@@ -79,12 +78,14 @@ class _Config:
     selection: Selection
     policy_min: float
     policy_temp: float
+    policy_min_uniform: bool
     skip_bayes: bool
     skip_monochoice: bool
     side_cache: bool
     opponent_budget: dict[str, str]
     user_to_challenge: str | None
     room_name: str | None
+    results_file: str | None
     log_level: str
     seed: int | None
 
@@ -92,8 +93,8 @@ class _Config:
         parser = argparse.ArgumentParser(prog="python -m oak.bot")
         parser.add_argument(
             "--websocket-uri",
-            required=True,
-            help="The Showdown websocket URI, e.g. wss://sim3.psim.us/showdown/websocket",
+            default=None,
+            help="The Showdown websocket URI (defaults to pkmn.bot in arena mode)",
         )
         parser.add_argument("--login-uri", type=str, default=None)
         parser.add_argument(
@@ -101,7 +102,11 @@ class _Config:
             action="store_true",
             help="Take the name with no login server (a local server with noguestsecurity)",
         )
-        parser.add_argument("--ps-username", required=True)
+        parser.add_argument(
+            "--ps-username",
+            default=os.environ.get("ARENA_BOT_NAME"),
+            help="Defaults to $ARENA_BOT_NAME",
+        )
         parser.add_argument(
             "--ps-password",
             default=os.environ.get("ARENA_BOT_TOKEN"),
@@ -143,7 +148,12 @@ class _Config:
             default="",
             help="Matrix UCB C-INTERVAL-GROW, e.g. 1.0-1-1. Requires network eval",
         )
-        parser.add_argument("--run-count", type=int, default=1, help="Battles to play")
+        parser.add_argument(
+            "--run-count",
+            type=int,
+            default=None,
+            help="Battles to play (0 = unlimited; defaults to 0 in arena mode, 1 otherwise)",
+        )
         parser.add_argument(
             "--teams",
             type=str,
@@ -192,6 +202,11 @@ class _Config:
             choices=[e.name for e in Selection],
         )
         parser.add_argument("--policy-min", type=float, default=0)
+        parser.add_argument(
+            "--policy-min-uniform",
+            action="store_true",
+            help="--policy-min is in units of uniform (1/k): 1 drops less-than-uniform actions",
+        )
         parser.add_argument("--policy-temp", type=float, default=1)
         parser.add_argument(
             "--skip-bayes",
@@ -220,17 +235,29 @@ class _Config:
             default=None,
             help="If bot_mode is `accept_challenge`, the room to join while waiting",
         )
+        parser.add_argument(
+            "--results-file",
+            type=str,
+            default=None,
+            help="Append one JSON line per finished battle (with team, opponent, outcome)",
+        )
         parser.add_argument("--log-level", default="DEBUG", help="Python logging level")
         parser.add_argument("--seed", type=int, default=None, help="The bot's RNG seed")
 
         args = parser.parse_args(argv)
-        self.websocket_uri = args.websocket_uri
-        self.login_uri = args.login_uri
+        self.bot_mode = BotModes[args.bot_mode]
+        if self.bot_mode == BotModes.arena:
+            self.websocket_uri = args.websocket_uri or "wss://pkmn.bot/showdown/websocket"
+            self.login_uri = args.login_uri or "https://pkmn.bot/action.php?"
+        else:
+            assert args.websocket_uri is not None, "--websocket-uri is required"
+            self.websocket_uri = args.websocket_uri
+            self.login_uri = args.login_uri
         self.no_login = args.no_login
+        assert args.ps_username, "--ps-username or ARENA_BOT_NAME is required"
         self.username = args.ps_username
         self.password = args.ps_password
         self.avatar = args.ps_avatar
-        self.bot_mode = BotModes[args.bot_mode]
         self.format = args.format
         self.budget = args.budget
         self.eval = args.eval
@@ -244,6 +271,7 @@ class _Config:
         self.selection = Selection[args.selection]
         self.policy_min = args.policy_min
         self.policy_temp = args.policy_temp
+        self.policy_min_uniform = args.policy_min_uniform
         self.skip_bayes = args.skip_bayes
         self.skip_monochoice = args.skip_monochoice
         # side caches only exist for network evals
@@ -261,13 +289,19 @@ class _Config:
             name, _, budget = item.partition("=")
             assert budget, f"--opponent-budget wants NAME=BUDGET, got {item}"
             self.opponent_budget[name.strip().lower()] = budget
-        self.run_count = args.run_count
+        if args.run_count is None:
+            self.run_count = 0 if self.bot_mode == BotModes.arena else 1
+        else:
+            self.run_count = args.run_count
         self.teams = os.path.expanduser(args.teams)
         self.predictor_teams = os.path.expanduser(args.predictor_teams)
         self.predictor_ratio = args.predictor_ratio
         assert 0 < self.predictor_ratio <= 1, "--predictor-ratio must be in (0, 1]"
         self.user_to_challenge = args.user_to_challenge
         self.room_name = args.room_name
+        self.results_file = (
+            os.path.expanduser(args.results_file) if args.results_file else None
+        )
         self.log_level = args.log_level
         self.seed = args.seed
         if self.bot_mode == BotModes.challenge_user:

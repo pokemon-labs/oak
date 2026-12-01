@@ -43,13 +43,16 @@ logger = logging.getLogger(__name__)
 # one pool for every search, so --threads caps the total even when several
 # battles search at once
 _executor: ThreadPoolExecutor | None = None
+_executor_lock = threading.Lock()
 _local = threading.local()
 
 
 def _get_executor() -> ThreadPoolExecutor:
     global _executor
     if _executor is None:
-        _executor = ThreadPoolExecutor(max_workers=Config.parallelism)
+        with _executor_lock:
+            if _executor is None:
+                _executor = ThreadPoolExecutor(max_workers=Config.parallelism)
     return _executor
 
 
@@ -264,10 +267,10 @@ class Search:
                 for i in range(9):
                     s1[p][i] += o2 * output[f"p1_{p.name}"][i]
                     s2[p][i] += o1 * output[f"p2_{p.name}"][i]
-            for strategy, prefix in ((s1, "p1"), (s2, "p2")):
+            for strategy, prefix, weight in ((s1, "p1", o2), (s2, "p2", o1)):
                 s = output[f"{prefix}_empirical"]
                 best = max(range(len(s)), key=s.__getitem__)
-                strategy[Policy.argmax] = [1.0 if i == best else 0.0 for i in range(9)]
+                strategy[Policy.argmax][best] += weight
 
     def solve(self) -> None:
         if Config.skip_bayes:
@@ -301,18 +304,32 @@ class Search:
         out = self.outputs[cell]
         k = out["m"] if self.us == 0 else out["n"]
         choices = out[f"{prefix}_choices"][:k]
-        policy = process_policy(
-            self.ours.strategies[0][Config.policy][:k],
-            Config.policy_min,
-            Config.policy_temp,
-        )
+        policy = np.asarray(self.ours.strategies[0][Config.policy][:k], dtype=float)
         mapped = self.client.engine_choices(self.battles[cell])
+        options = self.client.options
         w = np.zeros(self.client.n)
         taken = set()
-        for i, c in enumerate(mapped):
-            if c >= 0 and c in choices and c not in taken:
-                w[i] = policy[choices.index(c)]
-                taken.add(c)
+        # Prefer exact matches (e.g. under maybeLocked, assign the binding
+        # move's weight to its own slot rather than the first fallback slot).
+        for exact in (True, False):
+            for i, c in enumerate(mapped):
+                if exact != (c == options[i]):
+                    continue
+                if c >= 0 and c in choices and c not in taken:
+                    w[i] = policy[choices.index(c)]
+                    taken.add(c)
+        # --policy-min and --policy-temp act on the options Showdown offers: a
+        # world can allow choices Showdown doesn't (a switch while trapped), and
+        # their weight would otherwise push every offered option under the min
+        if w.sum() > 0:
+            n = len(taken)
+            w = process_policy(
+                w / w.sum(),
+                Config.policy_min / n * (1 - 1e-6)
+                if Config.policy_min_uniform
+                else Config.policy_min,
+                Config.policy_temp,
+            )
         if w.sum() <= 0:
             logger.warning(
                 f"no option has weight: options {mapped}, search choices {choices}"
