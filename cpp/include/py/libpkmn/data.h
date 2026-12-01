@@ -236,10 +236,13 @@ struct SideProxy {
   PokemonProxy slot(int s) {
     if (s < 1 || s > 6)
       throw std::out_of_range("slot must be 1-6");
-    return {&p->get(s)};
+    const auto id = p->order[static_cast<size_t>(s - 1)];
+    if (id < 1 || id > 6)
+      throw std::out_of_range("order slot is empty or invalid");
+    return {&p->pokemon[static_cast<size_t>(id - 1)]};
   }
   ActivePokemonProxy active() { return {&p->active}; }
-  PokemonProxy stored() { return {&p->stored()}; }
+  PokemonProxy stored() { return slot(1); }
 
   std::array<uint8_t, 6> get_order() const { return p->order; }
   void set_order(std::array<uint8_t, 6> v) { p->order = v; }

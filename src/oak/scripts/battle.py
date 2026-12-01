@@ -46,11 +46,6 @@ def add_local_args(parser, prefix: str = "", rl: bool = False):
             help="Ignore samples with fewer than these iterations.",
         )
     parser.add_argument(
-        prefix + "allow-partial-actions",
-        action="store_true",
-        help="If this flag is not set, then only samples where both players have > 1 action will be used",
-    )
-    parser.add_argument(
         prefix + "clamp-parameters",
         action="store_true",
         help="Clamp parameters [-2, 2] to support Quantized-style quantization",
@@ -410,7 +405,6 @@ def main():
             args.threads,
             args.max_battle_length,
             args.min_iterations,
-            args.allow_partial_actions,
         )
 
         if samples_read < args.batch_size:

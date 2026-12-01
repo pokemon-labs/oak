@@ -48,8 +48,10 @@ struct Frames : public Target {
     std::memcpy(durations.mutable_data() + (index * Sizes::Durations), d.bytes,
                 Sizes::Durations);
     const auto [p1_choices, p2_choices] = PKMN::choices(b, r);
-    std::fill_n(choices.mutable_data() + (index * 18), 0, 18);
-    // std::copy()
+    auto *c = choices.mutable_data() + (index * 18);
+    std::fill_n(c, 18, uint8_t{0});
+    std::copy(p1_choices.begin(), p1_choices.end(), c);
+    std::copy(p2_choices.begin(), p2_choices.end(), c + 9);
     result.mutable_data()[index] = r;
   }
 
@@ -58,17 +60,24 @@ struct Frames : public Target {
     const char *raw_data = sv.data();
     Train::Battle::CompressedFrames compressed_frames{};
     compressed_frames.read(raw_data);
+    if (compressed_frames.updates.size() > size) {
+      throw std::out_of_range("Frames: buffer size (" + std::to_string(size) +
+                              ") smaller than frame count (" +
+                              std::to_string(compressed_frames.updates.size()) +
+                              ")");
+    }
     auto battle = compressed_frames.battle;
     auto options = PKMN::options();
     auto result = PKMN::result();
     const auto score = PKMN::score(compressed_frames.result);
-    for (auto i = 0; i < compressed_frames.updates.size(); ++i) {
+    for (size_t i = 0; i < compressed_frames.updates.size(); ++i) {
       const auto &update = compressed_frames.updates[i];
       write(i, battle, PKMN::durations(options), result, update, score);
       result =
           PKMN::update(battle, update.p1.choice, update.p2.choice, options);
     }
-    assert(result == compressed_frames.result);
+    assert(PKMN::result_type(result) == PKMN_RESULT_NONE ||
+           result == compressed_frames.result);
   }
 
   static Frames from_bytes(const py::bytes &data, size_t size) {

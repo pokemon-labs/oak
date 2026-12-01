@@ -25,135 +25,87 @@ Py::Battle::OutputBuffer cpp_inference(const Py::Battle::Frames &battle_frames,
                                        Search::Network &network,
                                        Search::SideCache *p1_cache,
                                        Search::SideCache *p2_cache) {
+  auto net = network.get();
+  if (!net) {
+    throw std::runtime_error{"cpp_inference: network is null"};
+  }
 
-  auto battle =
-      *reinterpret_cast<const pkmn_gen1_battle *>(battle_frames.battle.data());
+  Py::Battle::OutputBuffer buffer{battle_frames.size, net->pokemon_out_dim(),
+                                  net->active_out_dim(), net->moves_out_dim()};
+  if (battle_frames.size == 0) {
+    return buffer;
+  }
 
-  auto options = ::PKMN::options();
-  auto result = ::PKMN::result();
   mt19937 device{std::random_device{}()};
 
-  Py::Battle::OutputBuffer buffer{battle_frames.size};
   auto *value = buffer.value.mutable_data();
   auto *p1_logit = buffer.policy_logit.mutable_data();
   auto *p2_logit = buffer.policy_logit.mutable_data() + 9;
   auto *p1_policy = buffer.policy.mutable_data();
   auto *p2_policy = buffer.policy.mutable_data() + 9;
-  auto *battle_ptr = battle_frames.battle.data();
-  auto *durations_ptr = battle_frames.durations.data();
-  auto *k = battle_frames.k.data();
-
-  auto *choice = battle_frames.choice.data();
-  auto *p1_choices = battle_frames.choices.data();
-  auto *p2_choices = battle_frames.choices.data() + 9;
+  const auto *battle_ptr = battle_frames.battle.data();
+  const auto *durations_ptr = battle_frames.durations.data();
 
   auto *p1_side = buffer.sides.mutable_data();
   auto *p2_side = buffer.sides.mutable_data() + buffer.side_out_dim;
 
-  // This is only used to populate the `side` tensor. The value/policy do not
+  // This is only used to populate the `sides` tensor. The value/policy do not
   // use this embedding and will use the cache if provided.
-  const auto write_battle_embedding = [&]<int act>() {
-    constexpr auto activation = static_cast<NN::Activation>(act);
-    NN::Battle::write_side_embedding<float, activation, false>(
-        p1_side, PKMN::view(battle).sides[0],
-        PKMN::view(PKMN::durations(options)).get(0), *network.get());
-    NN::Battle::write_side_embedding<float, activation, false>(
-        p2_side, PKMN::view(battle).sides[1],
-        PKMN::view(PKMN::durations(options)).get(1), *network.get());
-  };
+  const auto write_battle_embedding =
+      [&]<int act>(const pkmn_gen1_battle &battle,
+                   const pkmn_gen1_chance_durations &durations) {
+        constexpr auto activation = static_cast<NN::Activation>(act);
+        NN::Battle::write_side_embedding<float, activation, false>(
+            p1_side, PKMN::view(battle).sides[0], PKMN::view(durations).get(0),
+            *net);
+        NN::Battle::write_side_embedding<float, activation, false>(
+            p2_side, PKMN::view(battle).sides[1], PKMN::view(durations).get(1),
+            *net);
+      };
 
-  for (auto i = 0; i < battle_frames.size; ++i) {
+  for (size_t i = 0; i < battle_frames.size; ++i) {
+    pkmn_gen1_battle battle{};
+    pkmn_gen1_chance_durations durations{};
+    std::memcpy(&battle, battle_ptr, sizeof(pkmn_gen1_battle));
+    std::memcpy(&durations, durations_ptr, sizeof(pkmn_gen1_chance_durations));
+
     auto heap = Search::Node{};
-    const auto output =
-        RuntimeSearch::run(device, battle, PKMN::durations(options),
-                           Search::Iterations{0}, Search::PUCB{1.0}, heap,
-                           network, MCTS::Output{}, {}, p1_cache, p2_cache);
+    const auto output = RuntimeSearch::run(
+        device, battle, durations, Search::Iterations{0}, Search::PUCB{1.0},
+        heap, network, MCTS::Output{}, {}, p1_cache, p2_cache);
     *value = output.initial_value;
 
-    switch (network.get()->activation_type()) {
-    case 1: {
-      write_battle_embedding.operator()<1>();
+    switch (net->activation_type()) {
+    case 1:
+      write_battle_embedding.operator()<1>(battle, durations);
       break;
-    }
-    case 2: {
-      write_battle_embedding.operator()<2>();
+    case 2:
+      write_battle_embedding.operator()<2>(battle, durations);
       break;
+    case 3:
+      write_battle_embedding.operator()<3>(battle, durations);
+      break;
+    default:
+      throw std::runtime_error{"cpp_inference: unknown activation type"};
     }
-    default: {
-      assert(false);
-    }
-    };
 
     std::copy_n(output.p1.logit.data(), output.p1.k, p1_logit);
     std::copy_n(output.p2.logit.data(), output.p2.k, p2_logit);
     std::copy_n(output.p1.prior.data(), output.p1.k, p1_policy);
     std::copy_n(output.p2.prior.data(), output.p2.k, p2_policy);
-    result = ::PKMN::update(battle, choice[0], choice[1], options);
-    // out
+
     value += 1;
     p1_logit += 18;
     p2_logit += 18;
     p1_policy += 18;
     p2_policy += 18;
-    // in
     battle_ptr += sizeof(pkmn_gen1_battle);
     durations_ptr += sizeof(pkmn_gen1_chance_durations);
-    k += 2;
-    choice += 2;
-    p1_choices += 18;
-    p2_choices += 18;
-    p1_side += buffer.side_out_dim;
-    p2_side += buffer.side_out_dim;
+    p1_side += 2 * buffer.side_out_dim;
+    p2_side += 2 * buffer.side_out_dim;
   }
 
   return buffer;
-}
-
-// --- Zero-copy tensor views over NN::Affine<> layers -----------------------
-//
-// These build a strided py::array that aliases an Affine layer's live Eigen
-// storage directly -- no copy. `self` is the owning Search::Network
-// python object; passing it as the array's `base` makes pybind11 keep it
-// (and therefore the underlying NetworkBase/Eigen buffers) alive for as long
-// as the returned array is alive.
-//
-// IMPORTANT: these views are only valid between a call to resize() (or
-// read_parameters(), which resizes internally) and the next resize() call.
-// resize() reallocates the Eigen matrices, which silently invalidates any
-// outstanding view -- the caller is responsible for not holding views across
-// a resize().
-//
-// weights is always logically (out_dim, in_dim) regardless of Eigen storage
-// order; the strides below encode RowMajor vs ColMajor storage so the
-// logical shape/indexing seen from Python (and from e.g. torch.from_numpy)
-// is identical either way. Only EmbeddingNet's first layer (fc0 of
-// pokemon_net/active_net/moves_net) is ColMajor -- see nn/ffn.h.
-
-template <int Order>
-py::array affine_weights_view(NN::Affine<Order> &affine, py::object self) {
-  constexpr bool col_major = (Order == Eigen::ColMajor);
-  const std::vector<py::ssize_t> shape{static_cast<py::ssize_t>(affine.out_dim),
-                                       static_cast<py::ssize_t>(affine.in_dim)};
-  const std::vector<py::ssize_t> strides =
-      col_major
-          ? std::vector<py::ssize_t>{static_cast<py::ssize_t>(sizeof(float)),
-                                     static_cast<py::ssize_t>(affine.out_dim *
-                                                              sizeof(float))}
-          : std::vector<py::ssize_t>{
-                static_cast<py::ssize_t>(affine.in_dim * sizeof(float)),
-                static_cast<py::ssize_t>(sizeof(float))};
-  return py::array_t<float>(shape, strides, affine.weights.data(),
-                            std::move(self));
-}
-
-template <int Order>
-py::array affine_biases_view(NN::Affine<Order> &affine, py::object self) {
-  const std::vector<py::ssize_t> shape{
-      static_cast<py::ssize_t>(affine.out_dim)};
-  const std::vector<py::ssize_t> strides{
-      static_cast<py::ssize_t>(sizeof(float))};
-  return py::array_t<float>(shape, strides, affine.biases.data(),
-                            std::move(self));
 }
 
 // Invokes F(name, affine_layer) for every float Affine<> layer in a
@@ -283,69 +235,6 @@ PYBIND11_MODULE(pyoaksearch, m) {
           },
           py::arg("side"), py::arg("duration"), py::arg("cache") = std::nullopt)
       .def(
-          "named_parameters",
-          [](py::object self) -> py::dict {
-            Network &net = self.cast<Network &>();
-            auto network = net.get();
-            py::dict result;
-            for_each_float_layer(*network, [&](const char *name, auto &affine) {
-              result[py::str(name)] =
-                  py::make_tuple(affine_weights_view(affine, self),
-                                 affine_biases_view(affine, self));
-            });
-            return result;
-          },
-          "Zero-copy {name: (weights, biases)} view over every float "
-          "Affine<> layer (embedding nets' fc0/fc1, and MainNet's 8 "
-          "layers). Each array aliases this Network's live Eigen storage "
-          "directly -- wrap with torch.from_numpy(...) (and "
-          "torch.nn.Parameter(...) to make it optimizable) to train this "
-          "Network in place, with no copy back to disk/C++ required. "
-          "Invalid after a subsequent call to resize(); take views only "
-          "once the network's final shape is set. Raises if this Network "
-          "is quantized (no float layers).")
-      .def(
-          "weights",
-          [](py::object self, const std::string &layer) -> py::array {
-            Network &net = self.cast<Network &>();
-            auto network = net.get();
-            std::optional<py::array> result;
-            for_each_float_layer(*network, [&](const char *name, auto &affine) {
-              if (!result && layer == name) {
-                result = affine_weights_view(affine, self);
-              }
-            });
-            if (!result) {
-              throw std::runtime_error{"Network: unknown layer '" + layer +
-                                       "'"};
-            }
-            return std::move(*result);
-          },
-          py::arg("layer"),
-          "Zero-copy view of a single layer's weight matrix by name (see "
-          "named_parameters() for the full name list). Same aliasing/"
-          "lifetime rules as named_parameters().")
-      .def(
-          "biases",
-          [](py::object self, const std::string &layer) -> py::array {
-            Network &net = self.cast<Network &>();
-            auto network = net.get();
-            std::optional<py::array> result;
-            for_each_float_layer(*network, [&](const char *name, auto &affine) {
-              if (!result && layer == name) {
-                result = affine_biases_view(affine, self);
-              }
-            });
-            if (!result) {
-              throw std::runtime_error{"Network: unknown layer '" + layer +
-                                       "'"};
-            }
-            return std::move(*result);
-          },
-          py::arg("layer"),
-          "Zero-copy view of a single layer's bias vector by name. Same "
-          "aliasing/lifetime rules as named_parameters().")
-      .def(
           "write_parameters",
           [](Network &net, const std::string &path) {
             auto network = net.get();
@@ -423,8 +312,16 @@ PYBIND11_MODULE(pyoaksearch, m) {
       .def(
           "precompute",
           [](SideCache &cache, Network &network,
-             const Py::PKMN::SideProxy &side,
-             int index) { cache.precompute(network.get(), *side.p, index); },
+             const Py::PKMN::SideProxy &side, int index) {
+            if (index < 0 || index > 5) {
+              throw std::out_of_range("index must be 0-5");
+            }
+            auto net = network.get();
+            if (!net) {
+              throw std::runtime_error("SideCache::precompute: network is null");
+            }
+            cache.precompute(net, *side.p, index);
+          },
           py::arg("network"), py::arg("side"), py::arg("index"),
           py::call_guard<py::gil_scoped_release>())
       .def(

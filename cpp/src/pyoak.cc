@@ -126,8 +126,9 @@ struct PokemonSet {
               [](uint8_t a, uint8_t b) { return a < b; });
   }
   bool operator==(const PokemonSet &) const = default;
+  // TODO: returns true for equal sets (violates strict ordering)
   bool operator<(const PokemonSet &other) const {
-    return (species == other.species) &&
+    return (species == other.species) && (level == other.level) &&
            std::all_of(moves.begin(), moves.end(), [&other](const auto m) {
              return !m || (std::find(other.moves.begin(), other.moves.end(),
                                      m) != other.moves.end());
@@ -164,7 +165,10 @@ void complete_move_set(std::array<PKMN::MoveSlot, 4> &move_slots,
       auto empty =
           std::find_if(move_slots.begin(), move_slots.end(),
                        [](const auto &ms) { return ms.id == Move::None; });
-      assert(empty != move_slots.end());
+      if (empty == move_slots.end()) {
+        throw std::runtime_error(
+            "complete_move_set: no empty move slot available");
+      }
       empty->id = incoming_move;
       empty->pp = max_pp(incoming_move);
     }
@@ -318,14 +322,12 @@ PYBIND11_MODULE(pyoak, m) {
                     &MoveDetailsProxy::set_index,
                     py::return_value_policy::reference_internal)
       .def_property("counterable", &MoveDetailsProxy::get_counterable,
-                    &MoveDetailsProxy::set_counterable,
-                    py::return_value_policy::reference_internal);
+                    &MoveDetailsProxy::set_counterable);
 
   py::class_<PokemonProxy>(m, "Pokemon")
-      .def("stats", &PokemonProxy::stats,
-           py::return_value_policy::reference_internal)
+      .def("stats", &PokemonProxy::stats, py::keep_alive<0, 1>())
       .def("move", &PokemonProxy::move, py::arg("index"), "Move slot 0-3.",
-           py::return_value_policy::reference_internal)
+           py::keep_alive<0, 1>())
       .def_property("hp", &PokemonProxy::get_hp, &PokemonProxy::set_hp)
       .def_property("status", &PokemonProxy::get_status,
                     &PokemonProxy::set_status,
@@ -349,14 +351,11 @@ PYBIND11_MODULE(pyoak, m) {
   py::class_<ActivePokemonProxy>(
       m, "ActivePokemon",
       "The in-battle Pokemon for a side: has stats, boosts, volatiles, moves.")
-      .def("stats", &ActivePokemonProxy::stats,
-           py::return_value_policy::reference_internal)
-      .def("boosts", &ActivePokemonProxy::boosts,
-           py::return_value_policy::reference_internal)
-      .def("volatiles", &ActivePokemonProxy::volatiles,
-           py::return_value_policy::reference_internal)
+      .def("stats", &ActivePokemonProxy::stats, py::keep_alive<0, 1>())
+      .def("boosts", &ActivePokemonProxy::boosts, py::keep_alive<0, 1>())
+      .def("volatiles", &ActivePokemonProxy::volatiles, py::keep_alive<0, 1>())
       .def("move", &ActivePokemonProxy::move, py::arg("index"),
-           "Move slot 0-3.", py::return_value_policy::reference_internal)
+           "Move slot 0-3.", py::keep_alive<0, 1>())
       .def_property("species", &ActivePokemonProxy::get_species,
                     &ActivePokemonProxy::set_species)
       .def_property("types", &ActivePokemonProxy::get_types,
@@ -369,15 +368,15 @@ PYBIND11_MODULE(pyoak, m) {
   py::class_<SideProxy>(m, "Side")
       .def("pokemon", &SideProxy::pokemon, py::arg("index"),
            "Pokemon at storage index 0-5 (independent of battle order).",
-           py::return_value_policy::reference_internal)
+           py::keep_alive<0, 1>())
       .def("slot", &SideProxy::slot, py::arg("slot"),
            "Pokemon in battle slot 1-6, respecting order[].",
-           py::return_value_policy::reference_internal)
-      .def_property_readonly("active", &SideProxy::active,
-                             py::return_value_policy::reference_internal)
+           py::keep_alive<0, 1>())
+      .def_property_readonly(
+          "active", py::cpp_function(&SideProxy::active, py::keep_alive<0, 1>()))
       .def("stored", &SideProxy::stored,
            "Shorthand for slot(1) — the currently active (stored) Pokemon.",
-           py::return_value_policy::reference_internal)
+           py::keep_alive<0, 1>())
       .def_property(
           "order", &SideProxy::get_order, &SideProxy::set_order,
           "Six-element array mapping slot (1-indexed) to storage index.")
@@ -435,8 +434,7 @@ PYBIND11_MODULE(pyoak, m) {
 
             return {&::PKMN::view(raw).get(i)};
           },
-          py::arg("side"), "Duration for side 0 or 1.",
-          py::return_value_policy::reference_internal)
+          py::arg("side"), "Duration for side 0 or 1.", py::keep_alive<0, 1>())
       .def(
           "bytes",
           [](const pkmn_gen1_chance_durations &raw) {
@@ -494,7 +492,7 @@ PYBIND11_MODULE(pyoak, m) {
             return {&battle.sides[static_cast<std::size_t>(i)]};
           },
           py::arg("index"), "Side 0 (P1) or Side 1 (P2).",
-          py::return_value_policy::reference_internal)
+          py::keep_alive<0, 1>())
       .def(
           "last_move",
           [](pkmn_gen1_battle &raw, int i) -> MoveDetailsProxy {
@@ -503,8 +501,7 @@ PYBIND11_MODULE(pyoak, m) {
 
             return {&::PKMN::view(raw).last_moves[i]};
           },
-          py::arg("index"), "last_moves[_], 0 or 1",
-          py::return_value_policy::reference_internal)
+          py::arg("index"), "last_moves[_], 0 or 1", py::keep_alive<0, 1>())
       .def_property(
           "turn",
           [](const pkmn_gen1_battle &raw) { return ::PKMN::view(raw).turn; },
@@ -618,7 +615,7 @@ PYBIND11_MODULE(pyoak, m) {
       .def(py::init<py::bytes>(), py::arg("data"),
            "Construct from 16 raw bytes.")
       .def("get", &ActionsView::get, py::arg("side"), "Action for side 0 or 1.",
-           py::return_value_policy::reference_internal)
+           py::keep_alive<0, 1>())
       .def("bytes", &ActionsView::bytes,
            "Return current (possibly mutated) 16-byte representation.")
       .def("__repr__", [](const ActionsView &) { return "<Actions>"; })

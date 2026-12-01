@@ -105,8 +105,7 @@ struct SampleIndexer {
 
 template <typename Frames>
 size_t sample(Frames &frames, const SampleIndexer &indexer, size_t threads,
-              size_t max_battle_length, size_t min_iterations,
-              bool allow_partial_actions) {
+              size_t max_battle_length, size_t min_iterations) {
   constexpr bool is_encoded = std::is_same_v<Frames, Py::Battle::EncodedFrames>;
   // flatten indexer data into C++ arrays
   std::vector<const char *> paths;
@@ -129,6 +128,10 @@ size_t sample(Frames &frames, const SampleIndexer &indexer, size_t threads,
   for (auto n : n_battles) {
     total_battles += n;
   }
+  if (total_battles == 0 || frames.size == 0) {
+    return 0;
+  }
+  threads = std::max<size_t>(1, threads);
 
   std::atomic<size_t> count{};
   std::atomic<size_t> errors{};
@@ -192,6 +195,10 @@ size_t sample(Frames &frames, const SampleIndexer &indexer, size_t threads,
 
         buffer.resize(std::max(static_cast<size_t>(offset), buffer.size()));
         file.read(buffer.data(), offset);
+        if (file.gcount() < static_cast<std::streamsize>(offset)) {
+          report_error("truncated battle data read");
+          return;
+        }
 
         Train::Battle::CompressedFrames compressed;
         compressed.read(buffer.data());
@@ -200,7 +207,7 @@ size_t sample(Frames &frames, const SampleIndexer &indexer, size_t threads,
         for (size_t i = 0; i < compressed.updates.size(); ++i) {
           const auto &update = compressed.updates[i];
           if (update.iterations >= min_iterations &&
-              (allow_partial_actions || (update.p1.k > 1 || update.p2.k > 1))) {
+              (update.p1.k > 1 || update.p2.k > 1)) {
             valid.push_back(i);
           }
         }
@@ -367,13 +374,16 @@ PYBIND11_MODULE(pyoaktrain, m) {
                     &Py::Battle::EncodedFrames::choice_indices);
 
   py::class_<Py::Battle::OutputBuffer>(m, "OutputBuffer")
-      .def(py::init<size_t, size_t, size_t>(), py::arg("size"),
+      .def(py::init<size_t, size_t, size_t, size_t>(), py::arg("size"),
            py::arg("pokemon_out_dim") = NN::Battle::Default::pokemon_out_dim,
-           py::arg("active_out_dim") = NN::Battle::Default::active_out_dim)
+           py::arg("active_out_dim") = NN::Battle::Default::active_out_dim,
+           py::arg("moves_out_dim") = NN::Battle::Default::moves_out_dim)
       .def_readonly("size", &Py::Battle::OutputBuffer::size)
       .def_readonly("pokemon_out_dim",
                     &Py::Battle::OutputBuffer::pokemon_out_dim)
       .def_readonly("active_out_dim", &Py::Battle::OutputBuffer::active_out_dim)
+      .def_readonly("moves_out_dim", &Py::Battle::OutputBuffer::moves_out_dim)
+      .def_readonly("side_out_dim", &Py::Battle::OutputBuffer::side_out_dim)
       .def_readonly("pokemon", &Py::Battle::OutputBuffer::pokemon)
       .def_readonly("active", &Py::Battle::OutputBuffer::active)
       .def_readonly("moves", &Py::Battle::OutputBuffer::moves)
@@ -408,24 +418,21 @@ PYBIND11_MODULE(pyoaktrain, m) {
       "sample_encoded",
       [](Py::Battle::EncodedFrames &encoded_frames,
          const SampleIndexer &indexer, size_t threads, size_t max_battle_length,
-         size_t min_iterations, bool allow_partial_actions) {
+         size_t min_iterations) {
         return sample(encoded_frames, indexer, threads, max_battle_length,
-                      min_iterations, allow_partial_actions);
+                      min_iterations);
       },
       py::arg("encoded_frames"), py::arg("indexer"), py::arg("threads"),
-      py::arg("max_battle_length"), py::arg("min_iterations"),
-      py::arg("allow_partial_actions"));
+      py::arg("max_battle_length"), py::arg("min_iterations"));
   m.def(
       "sample",
       [](Py::Battle::Frames &frames, const SampleIndexer &indexer,
-         size_t threads, size_t max_battle_length, size_t min_iterations,
-         bool allow_partial_actions) {
+         size_t threads, size_t max_battle_length, size_t min_iterations) {
         return sample(frames, indexer, threads, max_battle_length,
-                      min_iterations, allow_partial_actions);
+                      min_iterations);
       },
       py::arg("frames"), py::arg("indexer"), py::arg("threads"),
-      py::arg("max_battle_length"), py::arg("min_iterations"),
-      py::arg("allow_partial_actions"));
+      py::arg("max_battle_length"), py::arg("min_iterations"));
 
   {
     std::vector<std::pair<int, int>> species_move_list;
