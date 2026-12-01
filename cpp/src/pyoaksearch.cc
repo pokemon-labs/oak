@@ -167,7 +167,8 @@ PYBIND11_MODULE(pyoaksearch, m) {
   py::class_<MatrixUCBNode, Heap>(m, "MatrixUCBNode").def(py::init<>());
 
   // Eval
-  py::class_<Eval>(m, "Eval");
+  py::class_<Eval>(m, "Eval")
+      .def("is_network", &Eval::is_network);
   py::class_<Search::PokeEngine, Eval>(m, "PokeEngine")
       .def(py::init<>())
       .def(py::init<Eval>(), py::arg("eval"));
@@ -177,7 +178,8 @@ PYBIND11_MODULE(pyoaksearch, m) {
   py::class_<Network, Eval>(m, "Network")
       .def(py::init<int>(), py::arg("activation") = 1)
       .def(py::init<Eval>(), py::arg("eval"))
-      .def("read_parameters", &Network::read_parameters, py::arg("path"))
+      .def("read_parameters", &Network::read_parameters, py::arg("path"),
+           py::call_guard<py::gil_scoped_release>())
       .def(
           "resize",
           [](Network &net, uint32_t ph, uint32_t po, uint32_t ah, uint32_t ao,
@@ -202,7 +204,8 @@ PYBIND11_MODULE(pyoaksearch, m) {
            [](const Network &network) -> int {
              return network.get()->activation_type();
            })
-      .def("quantize", &Network::quantize)
+      .def("quantize", &Network::quantize,
+           py::call_guard<py::gil_scoped_release>())
       .def(
           "forward_side",
           [](Network &net, const Py::PKMN::SideProxy &side,
@@ -469,7 +472,8 @@ PYBIND11_MODULE(pyoaksearch, m) {
       },
       py::arg("side"), py::arg("mode"), py::arg("temp") = 1.0,
       py::arg("min") = 0.0);
-  m.def("parse_eval", &Search::Parse::eval);
+  m.def("parse_eval", &Search::Parse::eval, py::arg("s"),
+        py::arg("quantize") = false, py::call_guard<py::gil_scoped_release>());
   m.def("parse_bandit", &Search::Parse::bandit);
   m.def("parse_budget", &Search::Parse::budget);
 
