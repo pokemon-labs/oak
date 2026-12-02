@@ -161,14 +161,14 @@ PYBIND11_MODULE(pyoaksearch, m) {
   py::module_::import("oak");
 
   // Heap
-  py::class_<Heap>(m, "Heap").def("reset", &Heap::reset);
+  py::class_<Heap>(m, "Heap").def("reset", &Heap::reset,
+                                  py::call_guard<py::gil_scoped_release>());
   py::class_<Node, Heap>(m, "Node").def(py::init<>());
   py::class_<Table, Heap>(m, "Table").def(py::init<>());
   py::class_<MatrixUCBNode, Heap>(m, "MatrixUCBNode").def(py::init<>());
 
   // Eval
-  py::class_<Eval>(m, "Eval")
-      .def("is_network", &Eval::is_network);
+  py::class_<Eval>(m, "Eval").def("is_network", &Eval::is_network);
   py::class_<Search::PokeEngine, Eval>(m, "PokeEngine")
       .def(py::init<>())
       .def(py::init<Eval>(), py::arg("eval"));
@@ -321,7 +321,8 @@ PYBIND11_MODULE(pyoaksearch, m) {
             }
             auto net = network.get();
             if (!net) {
-              throw std::runtime_error("SideCache::precompute: network is null");
+              throw std::runtime_error(
+                  "SideCache::precompute: network is null");
             }
             cache.precompute(net, *side.p, index);
           },
@@ -376,6 +377,8 @@ PYBIND11_MODULE(pyoaksearch, m) {
   py::class_<PExp3, Bandit>(m, "PExp3")
       .def(py::init<float, float, float>(), py::arg("lr"),
            py::arg("exploration"), py::arg("temp") = 1.0);
+  py::class_<RegretMatching, Bandit>(m, "RegretMatching")
+      .def(py::init<float>(), py::arg("exploration") = 0.0f);
   py::class_<MatrixUCB, Bandit>(m, "MatrixUCB")
       .def(py::init([](const Bandit &bandit, float c, uint32_t interval,
                        uint32_t grow, int discretize_factor, float old_weight,
@@ -408,6 +411,10 @@ PYBIND11_MODULE(pyoaksearch, m) {
       .def(py::init<>())
       .def_readonly("iterations", &MCTS::Output::iterations)
       .def_readonly("duration", &MCTS::Output::duration)
+      .def_property_readonly("duration_us",
+                             [](const MCTS::Output &o) {
+                               return static_cast<double>(o.duration.count());
+                             })
       .def_readonly("initial_value", &MCTS::Output::initial_value)
       .def_readonly("empirical_value", &MCTS::Output::empirical_value)
       .def_readonly("nash_value", &MCTS::Output::nash_value)
@@ -445,18 +452,24 @@ PYBIND11_MODULE(pyoaksearch, m) {
          const Bandit &bandit, Heap &heap, Eval &eval, MCTS::Output output,
          MCTS::RuntimeOptions options,
          std::optional<std::reference_wrapper<SideCache>> p1_cache = {},
-         std::optional<std::reference_wrapper<SideCache>> p2_cache = {}) {
-        mt19937 device{std::random_device{}()};
-        return RuntimeSearch::run(
+         std::optional<std::reference_wrapper<SideCache>> p2_cache = {},
+         std::optional<uint64_t> seed = std::nullopt, bool reset_heap = false) {
+        mt19937 device{seed ? *seed : std::random_device{}()};
+        auto res = RuntimeSearch::run(
             device, battle, durations, budget, bandit, heap, eval, output,
             options, p1_cache.has_value() ? &p1_cache.value().get() : nullptr,
             p2_cache.has_value() ? &p2_cache.value().get() : nullptr);
+        if (reset_heap) {
+          heap.reset();
+        }
+        return res;
       },
       py::arg("battle"), py::arg("durations"), py::arg("budget"),
       py::arg("bandit"), py::arg("heap"), py::arg("eval"),
       py::arg("output") = MCTS::Output{},
       py::arg("options") = MCTS::RuntimeOptions{},
       py::arg("p1_cache") = std::nullopt, py::arg("p2_cache") = std::nullopt,
+      py::arg("seed") = std::nullopt, py::arg("reset_heap") = false,
       py::call_guard<py::gil_scoped_release>());
 
   m.def(
@@ -472,10 +485,33 @@ PYBIND11_MODULE(pyoaksearch, m) {
       },
       py::arg("side"), py::arg("mode"), py::arg("temp") = 1.0,
       py::arg("min") = 0.0);
+  m.def(
+      "sample_choice",
+      [](const MCTS::Output::Side &side, const std::string &mode, double temp,
+         double min, std::optional<uint64_t> seed = std::nullopt) -> uint8_t {
+        const auto options = RuntimePolicy::Options{mode, temp, min};
+        mt19937 device{seed ? *seed : std::random_device{}()};
+        const int idx =
+            RuntimePolicy::process_and_sample(device, side, options);
+        return side.choices[static_cast<size_t>(idx)];
+      },
+      py::arg("side"), py::arg("mode"), py::arg("temp") = 1.0,
+      py::arg("min") = 0.0, py::arg("seed") = std::nullopt);
+  m.def(
+      "get_value",
+      [](const MCTS::Output &output, const std::string &mode) -> double {
+        return RuntimePolicy::get_value(output,
+                                        RuntimePolicy::Options{mode, 1.0, 0.0});
+      },
+      py::arg("output"), py::arg("mode"));
   m.def("parse_eval", &Search::Parse::eval, py::arg("s"),
         py::arg("quantize") = false, py::call_guard<py::gil_scoped_release>());
   m.def("parse_bandit", &Search::Parse::bandit);
+  m.def("parse_matrix_ucb", &Search::Parse::matrix_ucb, py::arg("bandit"),
+        py::arg("s"));
   m.def("parse_budget", &Search::Parse::budget);
+  m.def("parse_options", &Search::Parse::options, py::arg("s"));
+  m.def("parse_heap", &Search::Parse::heap, py::arg("bandit"));
 
   m.def(
       "cpp_inference",

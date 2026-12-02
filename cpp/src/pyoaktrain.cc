@@ -10,13 +10,17 @@
 #include <py/battle/output-buffer.h>
 #include <py/build/trajectories.h>
 #include <py/libpkmn/data.h>
+#include <search/mcts.h>
 #include <train/battle/compressed-frames.h>
+#include <util/battle-frame-buffer.h>
 
 #include <pybind11/numpy.h>
 #include <pybind11/operators.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <fstream>
+#include <optional>
 #include <pkmn.h>
 
 namespace Py::PKMN {
@@ -393,6 +397,113 @@ PYBIND11_MODULE(pyoaktrain, m) {
       .def_readonly("policy_logit", &Py::Battle::OutputBuffer::policy_logit)
       .def_readonly("policy", &Py::Battle::OutputBuffer::policy)
       .def("clear", &Py::Battle::OutputBuffer::clear);
+
+  py::class_<Train::Battle::CompressedFrames>(m, "CompressedFrames")
+      .def(py::init([](const pkmn_gen1_battle &battle) {
+             Train::Battle::CompressedFrames frames{battle};
+             frames.result = 0;
+             return frames;
+           }),
+           py::arg("battle"))
+      .def(
+          "add_update",
+          [](Train::Battle::CompressedFrames &frames,
+             const MCTS::Output &output, uint8_t p1_choice, uint8_t p2_choice) {
+            if (output.p1.k == 0 || output.p1.k > 9 || output.p2.k == 0 ||
+                output.p2.k > 9) {
+              throw std::invalid_argument(
+                  "CompressedFrames.add_update: output.p1.k and output.p2.k "
+                  "must be in [1, 9]");
+            }
+            frames.updates.emplace_back(output, p1_choice, p2_choice);
+          },
+          py::arg("output"), py::arg("p1_choice"), py::arg("p2_choice"))
+      .def(
+          "add_skipped_update",
+          [](Train::Battle::CompressedFrames &frames,
+             const std::vector<uint8_t> &p1_choices,
+             const std::vector<uint8_t> &p2_choices, uint8_t p1_choice,
+             uint8_t p2_choice, std::optional<MCTS::Output> output) {
+            MCTS::Output out = output ? *output : MCTS::Output{};
+            const auto fill_side = [](MCTS::Output::Side &side,
+                                      const std::vector<uint8_t> &choices) {
+              if (side.k == 0) {
+                if (choices.empty() || choices.size() > 9) {
+                  throw std::invalid_argument(
+                      "CompressedFrames.add_skipped_update: choices size must "
+                      "be in [1, 9]");
+                }
+                side.k = static_cast<uint8_t>(choices.size());
+                const double uniform = 1.0 / choices.size();
+                for (size_t i = 0; i < choices.size(); ++i) {
+                  side.choices[i] = choices[i];
+                  side.empirical[i] = uniform;
+                  side.nash[i] = uniform;
+                }
+              } else if (side.k > 9) {
+                throw std::invalid_argument(
+                    "CompressedFrames.add_skipped_update: side.k > 9");
+              }
+            };
+            fill_side(out.p1, p1_choices);
+            fill_side(out.p2, p2_choices);
+            frames.updates.emplace_back(out, p1_choice, p2_choice);
+          },
+          py::arg("p1_choices"), py::arg("p2_choices"), py::arg("p1_choice"),
+          py::arg("p2_choice"), py::arg("output") = std::nullopt)
+      .def(
+          "set_result",
+          [](Train::Battle::CompressedFrames &frames, uint8_t result) {
+            frames.result = static_cast<pkmn_result>(result);
+          },
+          py::arg("result"))
+      .def_property(
+          "result",
+          [](const Train::Battle::CompressedFrames &frames) -> uint8_t {
+            return static_cast<uint8_t>(frames.result);
+          },
+          [](Train::Battle::CompressedFrames &frames, uint8_t result) {
+            frames.result = static_cast<pkmn_result>(result);
+          })
+      .def("__len__",
+           [](const Train::Battle::CompressedFrames &frames) {
+             return frames.updates.size();
+           })
+      .def("n_bytes", &Train::Battle::CompressedFrames::n_bytes);
+
+  py::class_<BattleFrameBuffer>(m, "BattleFrameBuffer")
+      .def(py::init<size_t>(), py::arg("capacity_bytes"))
+      .def(
+          "write",
+          [](BattleFrameBuffer &buf,
+             const Train::Battle::CompressedFrames &frames) {
+            buf.write_frames(frames);
+          },
+          py::arg("frames"))
+      .def_readonly("size", &BattleFrameBuffer::write_index)
+      .def(
+          "flush",
+          [](BattleFrameBuffer &buf, const std::string &filepath) {
+            if (buf.write_index == 0) {
+              return;
+            }
+            std::ofstream out(filepath, std::ios::binary | std::ios::trunc);
+            if (!out) {
+              throw std::runtime_error(
+                  "BattleFrameBuffer.flush: failed to open '" + filepath + "'");
+            }
+            out.write(reinterpret_cast<const char *>(buf.buffer.data()),
+                      static_cast<std::streamsize>(buf.write_index));
+            const bool ok = static_cast<bool>(out);
+            buf.clear();
+            if (!ok) {
+              throw std::runtime_error(
+                  "BattleFrameBuffer.flush: write failed for '" + filepath +
+                  "'");
+            }
+          },
+          py::arg("filepath"), py::call_guard<py::gil_scoped_release>())
+      .def("clear", &BattleFrameBuffer::clear);
 
   py::class_<SampleIndexer>(m, "SampleIndexer")
       .def(py::init<>())

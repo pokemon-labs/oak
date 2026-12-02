@@ -1,4 +1,5 @@
 #include <format/ou/data.h>
+#include <format/random-battles/randbat.h>
 #include <libpkmn/data.h>
 #include <libpkmn/data/moves.h>
 #include <libpkmn/data/species.h>
@@ -8,6 +9,7 @@
 #include <libpkmn/layout.h>
 #include <libpkmn/strings.h>
 #include <search/data.h>
+#include <teams/ou-sample-teams.h>
 #include <util/load-teams.h>
 #include <util/parse.h>
 
@@ -190,6 +192,10 @@ PYBIND11_MODULE(pyoak, m) {
   // Module-level constants
   m.attr("BATTLE_SIZE") = static_cast<int>(PKMN_GEN1_BATTLE_SIZE);
   m.attr("DURATIONS_SIZE") = static_cast<int>(PKMN_GEN1_CHANCE_DURATIONS_SIZE);
+  m.attr("RESULT_NONE") = static_cast<int>(PKMN_RESULT_NONE);
+  m.attr("RESULT_WIN") = static_cast<int>(PKMN_RESULT_WIN);
+  m.attr("RESULT_LOSE") = static_cast<int>(PKMN_RESULT_LOSE);
+  m.attr("RESULT_TIE") = static_cast<int>(PKMN_RESULT_TIE);
 
   py::class_<StatsProxy>(
       m, "Stats", "Base/active stats: hp, atk, def_, spe, spc (all uint16).")
@@ -372,8 +378,8 @@ PYBIND11_MODULE(pyoak, m) {
       .def("slot", &SideProxy::slot, py::arg("slot"),
            "Pokemon in battle slot 1-6, respecting order[].",
            py::keep_alive<0, 1>())
-      .def_property_readonly(
-          "active", py::cpp_function(&SideProxy::active, py::keep_alive<0, 1>()))
+      .def_property_readonly("active", py::cpp_function(&SideProxy::active,
+                                                        py::keep_alive<0, 1>()))
       .def("stored", &SideProxy::stored,
            "Shorthand for slot(1) — the currently active (stored) Pokemon.",
            py::keep_alive<0, 1>())
@@ -697,7 +703,8 @@ PYBIND11_MODULE(pyoak, m) {
         durations = PKMN::durations(options);
         return result;
       },
-      py::arg("battle"), py::arg("durations"), py::arg("c1"), py::arg("c2"));
+      py::arg("battle"), py::arg("durations"), py::arg("c1"), py::arg("c2"),
+      py::call_guard<py::gil_scoped_release>());
 
   m.def(
       "update",
@@ -715,7 +722,76 @@ PYBIND11_MODULE(pyoak, m) {
         return result;
       },
       py::arg("battle"), py::arg("durations"), py::arg("actions"),
-      py::arg("c1"), py::arg("c2"));
+      py::arg("c1"), py::arg("c2"), py::call_guard<py::gil_scoped_release>());
+
+  m.def(
+      "battle",
+      [](const std::vector<PokemonSet> &p1_sets,
+         const std::vector<PokemonSet> &p2_sets, uint64_t seed = 0x123456) {
+        if (p1_sets.empty() || p1_sets.size() > 6 || p2_sets.empty() ||
+            p2_sets.size() > 6) {
+          throw std::invalid_argument("battle: each team must have 1-6 sets");
+        }
+        const auto to_pkmn_sets = [](const std::vector<PokemonSet> &sets) {
+          std::vector<PKMN::Set> out;
+          out.reserve(sets.size());
+          for (const auto &s : sets) {
+            PKMN::Set ps{};
+            ps.species = static_cast<Species>(s.species);
+            ps.level = s.level;
+            size_t k = 0;
+            for (const auto m_id : s.moves) {
+              if (m_id != 0 && k < 4) {
+                ps.moves[k++] = static_cast<Move>(m_id);
+              }
+            }
+            out.push_back(ps);
+          }
+          return out;
+        };
+        return PKMN::battle(to_pkmn_sets(p1_sets), to_pkmn_sets(p2_sets), seed);
+      },
+      py::arg("p1_team"), py::arg("p2_team"), py::arg("seed") = 0x123456);
+
+  m.def("ou_sample_teams", []() {
+    std::vector<std::vector<PokemonSet>> res;
+    res.reserve(Teams::ou_sample_teams.size());
+    for (const auto &t : Teams::ou_sample_teams) {
+      std::vector<PokemonSet> team;
+      team.reserve(t.size());
+      for (const auto &s : t) {
+        team.emplace_back(s);
+      }
+      res.emplace_back(std::move(team));
+    }
+    return res;
+  });
+
+  m.def(
+      "random_team",
+      [](std::optional<uint64_t> seed = std::nullopt) {
+        const uint64_t s = seed ? *seed : std::random_device{}();
+        RandomBattles::PRNG prng{s};
+        RandomBattles::Teams t{prng};
+        const auto partial_team = t.randomTeam();
+        const auto team = t.partialToTeam(partial_team);
+        std::vector<PokemonSet> res;
+        res.reserve(team.size());
+        for (const auto &set : team) {
+          res.emplace_back(set);
+        }
+        return res;
+      },
+      py::arg("seed") = std::nullopt);
+
+  m.def(
+      "make_result",
+      [](int result_type, int p1, int p2) -> uint8_t {
+        return static_cast<uint8_t>(PKMN::result(
+            static_cast<PKMN::Result>(result_type),
+            static_cast<PKMN::Choice>(p1), static_cast<PKMN::Choice>(p2)));
+      },
+      py::arg("result_type"), py::arg("p1") = 1, py::arg("p2") = 1);
 
   m.def(
       "battle_string",

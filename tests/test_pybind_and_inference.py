@@ -17,19 +17,12 @@ import oak.torch
 import oak.train
 
 
-def _find_generate_binary() -> str:
-    pkg_dir = os.path.dirname(oak.__file__)
-    for build_type in ("Release", "Debug"):
-        candidate = os.path.join(pkg_dir, "_bin", build_type, "generate")
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    return "generate"
-
-
 def _generate_sample_games(workdir: str, max_battles: int = 3) -> list[tuple[bytes, int]]:
     out_dir = os.path.join(workdir, "gen")
     cmd = [
-        _find_generate_binary(),
+        sys.executable,
+        "-m",
+        "oak.scripts.generate",
         "--dir",
         out_dir,
         "--max-battles",

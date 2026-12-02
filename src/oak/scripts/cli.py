@@ -30,18 +30,6 @@ def oak_search_test():
     _run_binary("search-test")
 
 
-def vs():
-    _run_binary("vs")
-
-
-def sprt():
-    _run_binary("sprt")
-
-
-def generate():
-    _run_binary("generate")
-
-
 def benchmark():
     _run_binary("benchmark")
 

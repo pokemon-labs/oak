@@ -244,7 +244,10 @@ def main():
             build_network.write_parameters(f)
 
     generate_cmd = [
-        "generate",
+        sys.executable,
+        "-u",
+        "-m",
+        "oak.scripts.generate",
         f"--budget={args.budget}",
         f"--fast-budget={args.fast_budget}",
         f"--t1-budget={args.t1_budget}",

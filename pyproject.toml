@@ -18,9 +18,6 @@ dependencies = [
 bot = ["websockets>=13", "requests"]
 
 [project.scripts]
-vs = "oak.scripts.cli:vs"
-sprt = "oak.scripts.cli:sprt"
-generate = "oak.scripts.cli:generate"
 benchmark = "oak.scripts.cli:benchmark"
 chall = "oak.scripts.cli:chall"
 oak-search-test =  "oak.scripts.cli:oak_search_test"

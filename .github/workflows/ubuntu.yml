@@ -68,8 +68,6 @@ jobs:
           python -m build
           auditwheel repair dist/*.whl \
             --exclude 'search-test' \
-            --exclude 'generate' \
-            --exclude 'vs' \
             --exclude 'benchmark' \
             --wheel-dir dist/repaired
           pip install dist/repaired/*.whl
