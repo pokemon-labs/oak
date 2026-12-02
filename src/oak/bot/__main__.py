@@ -585,7 +585,9 @@ async def _run_battle(
                 continue
             winner = _battle_finished(tag, msg)
             if winner is not False:
-                logger.info(f"{tag}: winner {winner} after {battle.decisions} decisions")
+                logger.info(
+                    f"{tag}: winner {winner} after {battle.decisions} decisions"
+                )
                 if Config.bot_mode != BotModes.arena:
                     # the arena has no /leave; its battles are all public
                     try:

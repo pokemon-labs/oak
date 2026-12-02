@@ -112,13 +112,12 @@ public:
       auto q = NN::Battle::visit_quantized_network(in, h, p, v, [m](auto &net) {
         net.main_net.try_copy_parameters(*m);
       });
+      if (!q) {
+        throw std::runtime_error{"Network with that shape is not quantizable."};
+      }
       q->pokemon_net = network->pokemon_net;
       q->active_net = network->active_net;
       q->moves_net = network->moves_net;
-      if (!q) {
-        throw std::runtime_error{"Network with that shape is not quantizable."};
-        return false;
-      }
       this->data = q;
       return true;
     } else if (network->main_net_float() == nullptr) {
@@ -211,7 +210,8 @@ public:
           node = {};
           return false;
         } else {
-          std::swap(node, child->second);
+          auto next = std::move(child->second);
+          node = std::move(next);
           return true;
         }
       }
@@ -301,6 +301,12 @@ struct MatrixUCB : public Bandit {
       : c{c}, interval{interval}, grow{grow},
         discretize_factor{discretize_factor}, old_weight{old_weight},
         solver{solver} {
+    if (interval == 0) {
+      throw std::runtime_error{"matrix-ucb: INTERVAL must be > 0"};
+    }
+    if (discretize_factor <= 0) {
+      throw std::runtime_error{"matrix-ucb: DISCRETIZE_FACTOR must be > 0"};
+    }
     this->data = params.data;
   }
 };
@@ -316,7 +322,12 @@ struct Budget {
 };
 
 class Flag : public Budget {
-  Flag() : Budget{std::in_place_type<bool *>} {}
+public:
+  explicit Flag(bool *flag) : Budget{std::in_place_type<bool *>, flag} {
+    if (!flag) {
+      throw std::invalid_argument{"Search::Flag requires a non-null pointer"};
+    }
+  }
   bool &value() { return *std::get<bool *>(this->data); }
 };
 
@@ -384,8 +395,31 @@ inline Eval eval(const std::string &s, bool quantize) {
   return network;
 }
 
+inline std::vector<std::string> split_dash_params(const std::string &s) {
+  std::vector<std::string> tokens;
+  std::string cur;
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    if (c == '-') {
+      const bool is_exp_sign =
+          cur.size() >= 2 && (cur.back() == 'e' || cur.back() == 'E') &&
+          (std::isdigit(static_cast<unsigned char>(cur[cur.size() - 2])) ||
+           cur[cur.size() - 2] == '.');
+      const bool is_unary_minus = cur.empty() && !tokens.empty();
+      if (!is_exp_sign && !is_unary_minus) {
+        tokens.push_back(std::move(cur));
+        cur.clear();
+        continue;
+      }
+    }
+    cur.push_back(c);
+  }
+  tokens.push_back(std::move(cur));
+  return tokens;
+}
+
 inline Bandit bandit(const std::string &s) {
-  const auto bandit_split = ::Parse::split(s, '-');
+  const auto bandit_split = split_dash_params(s);
   if (bandit_split.size() < 2) {
     throw std::runtime_error{"Could not parse bandit string: " + s};
   }
@@ -420,7 +454,7 @@ inline Bandit bandit(const std::string &s) {
 }
 
 inline MatrixUCB matrix_ucb(const Bandit &params, const std::string &s) {
-  const auto split = ::Parse::split(s, '-');
+  const auto split = split_dash_params(s);
   if (split.size() < 3) {
     throw std::runtime_error{
         "matrix-ucb: "
@@ -429,6 +463,9 @@ inline MatrixUCB matrix_ucb(const Bandit &params, const std::string &s) {
   float c = std::stof(split[0]);
   uint32_t interval = std::stoull(split[1]);
   uint32_t grow = std::stoull(split[2]);
+  if (interval == 0) {
+    throw std::runtime_error{"matrix-ucb: INTERVAL must be > 0"};
+  }
   float old_weight = 0;
   if (split.size() > 3) {
     old_weight = std::stof(split[3]);
@@ -439,6 +476,9 @@ inline MatrixUCB matrix_ucb(const Bandit &params, const std::string &s) {
   int discretize_factor = 256;
   if (split.size() > 4) {
     discretize_factor = std::stoi(split[4]);
+  }
+  if (discretize_factor <= 0) {
+    throw std::runtime_error{"matrix-ucb: DISCRETIZE_FACTOR must be > 0"};
   }
   auto solver = Nash::MatrixUCBSolver::Legacy;
   if (split.size() > 5) {

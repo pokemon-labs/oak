@@ -110,11 +110,14 @@ struct ActivePokemon {
     }
 
     static constexpr uint8_t ratio_key(uint16_t base, uint16_t cur) noexcept {
+      if (base == 0 || cur == 0) {
+        return 6;
+      }
       const bool pos = (base <= cur);
       if (!pos) {
         std::swap(base, cur);
       }
-      const auto halfs = std::min(6, 2 * ((cur - base) / base));
+      const auto halfs = std::min(6, 2 * (cur - base) / base);
       return pos ? 6 + halfs : 6 - halfs;
     }
 

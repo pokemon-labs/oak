@@ -1,6 +1,9 @@
 #pragma once
 
 template <class RNG> double gamma_sample(double a, RNG &rng) {
+  if (a <= 0.0) {
+    return 0.0;
+  }
   thread_local std::normal_distribution<double> norm(0.0, 1.0);
   thread_local std::uniform_real_distribution<double> uni(0.0, 1.0);
 
@@ -32,16 +35,35 @@ template <class RNG> double gamma_sample(double a, RNG &rng) {
 
 template <class RNG> double beta_sample(double alpha, size_t N, RNG &rng) {
   double beta = double(N) - alpha;
+  if (alpha <= 0.0) {
+    return 0.0;
+  }
+  if (beta <= 0.0) {
+    return 1.0;
+  }
   double x = gamma_sample<RNG>(alpha, rng);
   double y = gamma_sample<RNG>(beta, rng);
-  return x / (x + y);
+  double s = x + y;
+  if (s <= 0.0) {
+    return alpha / (alpha + beta);
+  }
+  return x / s;
 }
 
 template <class RNG> double fast_beta(double alpha, size_t N, RNG &rng) {
-  double beta = N - alpha;
+  double beta = double(N) - alpha;
+  if (alpha <= 0.0) {
+    return 0.0;
+  }
+  if (beta <= 0.0) {
+    return 1.0;
+  }
+  if (alpha > 1.0 || beta > 1.0) {
+    return beta_sample<RNG>(alpha, N, rng);
+  }
   std::uniform_real_distribution<double> uni(0.0, 1.0);
 
-  // Johnk's method
+  // Johnk's method (fast only for alpha <= 1 && beta <= 1)
   while (true) {
     double u = uni(rng);
     double v = uni(rng);
@@ -49,7 +71,18 @@ template <class RNG> double fast_beta(double alpha, size_t N, RNG &rng) {
     double x = std::pow(u, 1.0 / alpha);
     double y = std::pow(v, 1.0 / beta);
 
-    if (x + y <= 1.0)
-      return x / (x + y);
+    double s = x + y;
+    if (s <= 1.0) {
+      if (s > 0.0) {
+        return x / s;
+      }
+      // Underflow fallback in log-space
+      double lx = std::log(u) / alpha;
+      double ly = std::log(v) / beta;
+      double m = std::max(lx, ly);
+      double ex = std::exp(lx - m);
+      double ey = std::exp(ly - m);
+      return ex / (ex + ey);
+    }
   }
 }

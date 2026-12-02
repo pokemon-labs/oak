@@ -130,15 +130,21 @@ template <typename strategy_type = float> struct MatrixUCBStats {
     std::array<strategy_type, 9> policy;
     uint8_t sample(auto &device) const noexcept {
       if constexpr (std::is_integral_v<strategy_type>) {
-        auto n = device.random_int(
-            static_cast<size_t>(std::numeric_limits<strategy_type>::max()) + 1);
-        for (auto i = 0; i < policy.size(); ++i) {
-          if (policy[i] >= n) {
+        size_t sum = 0;
+        for (auto i = 0; i < k; ++i) {
+          sum += policy[i];
+        }
+        if (sum == 0) {
+          return static_cast<uint8_t>(device.random_int(k));
+        }
+        auto n = device.random_int(sum);
+        for (auto i = 0; i < k; ++i) {
+          if (n < policy[i]) {
             return i;
           }
           n -= policy[i];
         }
-        return 0;
+        return static_cast<uint8_t>(k - 1);
       } else {
         return device.sample_pdf(
             std::span<const strategy_type>{policy.data(), k});
@@ -352,6 +358,16 @@ template <SearchOptions Options = default_search> struct Search {
     // reset data members
     *this = {};
 
+    if (const auto result_type = pkmn_result_type(input.result)) {
+      const double v = terminal_values(result_type).first;
+      output.initial_value = v;
+      output.empirical_value = v;
+      output.nash_value = v;
+      output.p1.k = 0;
+      output.p2.k = 0;
+      return output;
+    }
+
     constexpr bool is_node_ = is_node<decltype(heap)>;
     constexpr bool is_contextual_bandit_ =
         is_contextual_bandit<decltype(params)>;
@@ -484,23 +500,26 @@ template <SearchOptions Options = default_search> struct Search {
       if constexpr (is_matrix_ucb_) {
         const auto &entry =
             stats.matrix[outcome.first.index][outcome.second.index];
-        if (entry.visits == params.grow) {
+        if (params.grow > 0 && entry.visits >= params.grow) {
           debug_print("GROW " + std::to_string(depth) + "\n");
-          for (auto &[key, both] : heap.children) {
-            if (std::get<0>(key) == outcome.first.index &&
-                std::get<1>(key) == outcome.second.index) {
-              if (std::holds_alternative<Node<Bandit>>(both)) {
-                auto &node = std::get<Node<Bandit>>(both);
-                if (node.stats.is_init()) {
-                  // node is not init iff state is terminal
-                  MatrixUCBNode<Bandit> new_node{};
-                  new_node.stats.init(node.stats.p1.k, node.stats.p2.k);
-                  // TODO use bandit stats to warm start side policies
-                  for (auto &[key_, value_] : node.children) {
-                    new_node.children[key_] = std::move(value_);
-                  }
-                  both = std::move(new_node);
+          const auto i = outcome.first.index;
+          const auto j = outcome.second.index;
+          for (auto it = heap.children.lower_bound({i, j, {}});
+               it != heap.children.end() && std::get<0>(it->first) == i &&
+               std::get<1>(it->first) == j;
+               ++it) {
+            auto &both = it->second;
+            if (std::holds_alternative<Node<Bandit>>(both)) {
+              auto &node = std::get<Node<Bandit>>(both);
+              if (node.stats.is_init()) {
+                // node is not init iff state is terminal
+                MatrixUCBNode<Bandit> new_node{};
+                new_node.stats.init(node.stats.p1.k, node.stats.p2.k);
+                // TODO use bandit stats to warm start side policies
+                for (auto &[key_, value_] : node.children) {
+                  new_node.children[key_] = std::move(value_);
                 }
+                both = std::move(new_node);
               }
             }
           }
@@ -546,10 +565,10 @@ template <SearchOptions Options = default_search> struct Search {
           output.value_matrix[outcome.first.index][outcome.second.index] +=
               values.first;
           if constexpr (requires { outcome.first.policy; }) {
-            for (auto i = 0; i < output.p1.k; ++i) {
+            for (auto i = 0; i < stats.p1.k; ++i) {
               output.p1.total[i] += outcome.first.policy[i];
             }
-            for (auto i = 0; i < output.p2.k; ++i) {
+            for (auto i = 0; i < stats.p2.k; ++i) {
               output.p2.total[i] += outcome.second.policy[i];
             }
           } else {
@@ -571,7 +590,10 @@ template <SearchOptions Options = default_search> struct Search {
         leaf_value = init_stats_and_rollout(stats, device, battle, result);
       } else {
         auto [m, n] = get_choices(battle, result);
-        stats.init(m, n);
+        const bool was_init = stats.is_init();
+        if (!was_init) {
+          stats.init(m, n);
+        }
         pkmn_choice c1, c2;
 
         if constexpr (is_network<Eval>) {
@@ -581,7 +603,9 @@ template <SearchOptions Options = default_search> struct Search {
           write_battle_embedding(eval, battle, caches...);
           if constexpr (policy_inference) {
             network_inference<false, true, true>(eval, battle, m, n, caches...);
-            stats.softmax_logits(params, p1_logits, p2_logits);
+            if (!was_init) {
+              stats.softmax_logits(params, p1_logits, p2_logits);
+            }
           }
           for (auto rollout = 0; rollout < live_options.rollout_depth;
                ++rollout) {
@@ -669,6 +693,7 @@ template <SearchOptions Options = default_search> struct Search {
 
     constexpr int discretize_factor = 256;
     double total_value = 0;
+    size_t total_visits = 0;
     output.p1.empirical = {};
     output.p2.empirical = {};
     std::array<int, 9 * 9> solve_matrix;
@@ -676,6 +701,7 @@ template <SearchOptions Options = default_search> struct Search {
       for (int j = 0; j < output.p2.k; ++j) {
         total_value += output.value_matrix[i][j];
         auto n = output.visit_matrix[i][j];
+        total_visits += n;
         output.p1.empirical[i] += n;
         output.p2.empirical[j] += n;
         double e = 0.5;
@@ -686,18 +712,24 @@ template <SearchOptions Options = default_search> struct Search {
       }
     }
 
-    output.empirical_value = total_value / output.iterations;
+    output.empirical_value =
+        total_visits > 0 ? total_value / static_cast<double>(total_visits)
+                         : 0.5;
     std::array<float, 9> nash1{}, nash2{};
     const float nash_value = Nash::solve_constant_sum(
         output.p1.k, output.p2.k, solve_matrix.data(), discretize_factor,
         nash1.data(), nash2.data(), Nash::Mode::Last);
 
     for (auto i = 0; i < output.p1.k; ++i) {
-      output.p1.empirical[i] /= (double)output.iterations;
+      if (total_visits > 0) {
+        output.p1.empirical[i] /= static_cast<double>(total_visits);
+      }
       output.p1.nash[i] = nash1[i];
     }
     for (auto j = 0; j < output.p2.k; ++j) {
-      output.p2.empirical[j] /= (double)output.iterations;
+      if (total_visits > 0) {
+        output.p2.empirical[j] /= static_cast<double>(total_visits);
+      }
       output.p2.nash[j] = nash2[j];
     }
     output.nash_value = nash_value;

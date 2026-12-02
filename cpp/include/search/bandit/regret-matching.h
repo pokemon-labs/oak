@@ -34,6 +34,7 @@ struct RegretMatching {
       if (k == 1) {
         outcome.index = 0;
         outcome.prob = 1;
+        outcome.policy[0] = 1;
       } else {
         auto &policy = outcome.policy;
         float sum = 0;

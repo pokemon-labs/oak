@@ -51,7 +51,8 @@ struct UCB {
           N += visits[i];
         }
         float sqrtN = std::sqrt(N);
-        float max = 0;
+        float max = -std::numeric_limits<float>::infinity();
+        outcome.index = 0;
         for (auto i = 0; i < k; ++i) {
           float e = bandit.c * sqrtN / k;
           float a = (e + scores[i]) / visits[i];

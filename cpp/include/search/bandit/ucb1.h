@@ -58,8 +58,8 @@ struct UCB1 {
           N += visits[i];
         }
         float lnN = std::log(N);
-        float max = 0;
-        const float p = 1.0 / k;
+        float max = -std::numeric_limits<float>::infinity();
+        outcome.index = 0;
         for (auto i = 0; i < k; ++i) {
           float e = std::sqrt(params.c * lnN / visits[i]);
           float a = e + q[i];

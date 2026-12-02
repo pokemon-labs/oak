@@ -28,7 +28,7 @@ inline void randomize_hidden_variables(pkmn_gen1_battle &b,
   static constexpr std::array<std::array<uint8_t, 40>, 4> multi{
       std::array<uint8_t, 40>{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
                               1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-                              2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4},
+                              2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4},
       std::array<uint8_t, 40>{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
                               1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2,
                               2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3},
@@ -41,6 +41,14 @@ inline void randomize_hidden_variables(pkmn_gen1_battle &b,
 
   auto &battle = PKMN::view(b);
   const auto &durations = PKMN::view(d);
+  uint64_t rng_state = battle.rng;
+  auto next_rng = [&rng_state]() noexcept -> uint64_t {
+    rng_state += 0x9e3779b97f4a7c15ULL;
+    uint64_t z = rng_state;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+  };
   for (auto s = 0; s < 2; ++s) {
     auto &side = battle.sides[s];
     const auto &duration = durations.get(s);
@@ -50,11 +58,11 @@ inline void randomize_hidden_variables(pkmn_gen1_battle &b,
     if (const auto confusion = duration.confusion()) {
       const uint8_t max = 6 - (confusion + (confusion == 1));
       vol.set_confusion_left(
-          static_cast<uint8_t>((battle.rng % max) + 1 + (confusion == 1)));
+          static_cast<uint8_t>((next_rng() % max) + 1 + (confusion == 1)));
     }
     if (const auto disable = duration.disable()) {
       const uint8_t max = 9 - disable;
-      vol.set_disable_left(static_cast<uint8_t>((battle.rng % max) + 1));
+      vol.set_disable_left(static_cast<uint8_t>((next_rng() % max) + 1));
     }
     if (const auto attacking = duration.attacking()) {
       // bide and thrashing have same logic
@@ -63,13 +71,13 @@ inline void randomize_hidden_variables(pkmn_gen1_battle &b,
         if (attacking == 3) {
           vol.set_attacks(1);
         } else {
-          vol.set_attacks(4 - (attacking + (battle.rng % 2)));
+          vol.set_attacks(4 - (attacking + (next_rng() % 2)));
         }
       } else if (vol.thrashing()) {
         if (attacking == 3) {
           vol.set_attacks(1);
         } else {
-          vol.set_attacks(4 - (attacking + (battle.rng % 2)));
+          vol.set_attacks(4 - (attacking + (next_rng() % 2)));
         }
       } else {
         // in my testing this only happens when something is ko'd while binding
@@ -77,7 +85,7 @@ inline void randomize_hidden_variables(pkmn_gen1_battle &b,
       }
     }
     if (const auto binding = duration.binding()) {
-      const auto index = (battle.rng % 40);
+      const auto index = (next_rng() % 40);
       vol.set_attacks(multi[binding - 1][index]);
     }
 
@@ -89,7 +97,7 @@ inline void randomize_hidden_variables(pkmn_gen1_battle &b,
         if (PKMN::Data::is_sleep(status) && !PKMN::Data::self(status)) {
           const uint8_t max = 8 - sleep;
           status &= 0b11111000;
-          status |= static_cast<uint8_t>((battle.rng % max) + 1);
+          status |= static_cast<uint8_t>((next_rng() % max) + 1);
         }
       }
     }
@@ -101,7 +109,9 @@ inline consteval auto get_hidden_values_mask() {
   battle.rng = static_cast<uint64_t>(-1);
   for (auto &side : battle.sides) {
     auto &v = side.active.volatiles;
-    v.set_confusion(7); // TODO max value for all 1s in those bits
+    v.set_confusion_left(0b111);
+    v.set_attacks(0b111);
+    v.set_disable_left(0xF);
     // remaining durations
     for (auto &pokemon : side.pokemon) {
       // we leave the top bit = rest intact
@@ -111,7 +121,7 @@ inline consteval auto get_hidden_values_mask() {
   constexpr auto n = PKMN::Layout::Sizes::Battle / 8;
   auto b = std::bit_cast<std::array<uint64_t, n>>(battle);
   for (auto &x : b) {
-    x = !x;
+    x = ~x;
   }
   return b;
 }
