@@ -247,7 +247,9 @@ class _Config:
         args = parser.parse_args(argv)
         self.bot_mode = BotModes[args.bot_mode]
         if self.bot_mode == BotModes.arena:
-            self.websocket_uri = args.websocket_uri or "wss://pkmn.bot/showdown/websocket"
+            self.websocket_uri = (
+                args.websocket_uri or "wss://pkmn.bot/showdown/websocket"
+            )
             self.login_uri = args.login_uri or "https://pkmn.bot/action.php?"
         else:
             assert args.websocket_uri is not None, "--websocket-uri is required"

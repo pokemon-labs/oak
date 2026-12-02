@@ -325,9 +325,11 @@ class Search:
             n = len(taken)
             w = process_policy(
                 w / w.sum(),
-                Config.policy_min / n * (1 - 1e-6)
-                if Config.policy_min_uniform
-                else Config.policy_min,
+                (
+                    Config.policy_min / n * (1 - 1e-6)
+                    if Config.policy_min_uniform
+                    else Config.policy_min
+                ),
                 Config.policy_temp,
             )
         if w.sum() <= 0:

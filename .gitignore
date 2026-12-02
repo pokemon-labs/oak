@@ -10,3 +10,5 @@ pkmn-showdown.lib
 /src/oak/_native
 .env
 /.arena/
+/ataraxos/
+/CONTEXT-*

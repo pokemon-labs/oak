@@ -66,8 +66,8 @@ public:
     for (auto i = 0; i < OutputDimensions * InputDimensions; ++i) {
       const float raw_w = affine.weights.data()[i];
       if (!(raw_w <= 2 && raw_w >= -2)) {
-        assert_(false, std::to_string(i) + "non clamped" +
-                           std::to_string(raw_w));
+        assert_(false,
+                std::to_string(i) + "non clamped" + std::to_string(raw_w));
       }
       const float w = std::clamp(raw_w, -127.0f / 64, 127.0f / 64);
       weights[get_weight_index(i)] = static_cast<int8_t>(std::lround(w * 64));

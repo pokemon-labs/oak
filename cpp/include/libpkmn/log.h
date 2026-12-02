@@ -228,9 +228,9 @@ inline std::string start_reason(uint8_t reason) {
 
 inline std::string types_string(uint8_t types) {
   static constexpr std::array<const char *, 15> NAMES = {
-      "Normal",  "Fighting", "Flying", "Poison", "Ground",
-      "Rock",    "Bug",      "Ghost",  "Fire",   "Water",
-      "Grass",   "Electric", "Psychic","Ice",    "Dragon",
+      "Normal", "Fighting", "Flying",  "Poison", "Ground",
+      "Rock",   "Bug",      "Ghost",   "Fire",   "Water",
+      "Grass",  "Electric", "Psychic", "Ice",    "Dragon",
   };
   const uint8_t t1 = types & 0x0F;
   const uint8_t t2 = (types >> 4) & 0x0F;

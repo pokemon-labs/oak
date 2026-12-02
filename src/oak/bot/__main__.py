@@ -60,7 +60,10 @@ type TeamKey = tuple[tuple[str, frozenset[str]], ...]
 
 def _ws_connect_kwargs() -> dict:
     if Config.bot_mode == BotModes.arena:
-        return {"ping_interval": ARENA_PING_INTERVAL, "ping_timeout": ARENA_PING_TIMEOUT}
+        return {
+            "ping_interval": ARENA_PING_INTERVAL,
+            "ping_timeout": ARENA_PING_TIMEOUT,
+        }
     return {"ping_timeout": PING_TIMEOUT}
 
 
@@ -498,6 +501,7 @@ async def _run_battle(
     tag, opponent, msg = await _get_battle_tag_and_opponent(recv)
     battle = Battle(tag, opponent, pool, rng, team_lookup)
     logger.info(f"{tag}: against {opponent}")
+
     async def _rejoin(e: Exception) -> None:
         nonlocal battle
         while True:

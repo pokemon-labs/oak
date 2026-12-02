@@ -123,11 +123,10 @@ struct EncodedFrames : public Target {
     Train::Battle::CompressedFrames compressed_frames{};
     compressed_frames.read(raw_data);
     if (compressed_frames.updates.size() > size) {
-      throw std::out_of_range("EncodedFrames: buffer size (" +
-                              std::to_string(size) +
-                              ") smaller than frame count (" +
-                              std::to_string(compressed_frames.updates.size()) +
-                              ")");
+      throw std::out_of_range(
+          "EncodedFrames: buffer size (" + std::to_string(size) +
+          ") smaller than frame count (" +
+          std::to_string(compressed_frames.updates.size()) + ")");
     }
     auto battle = compressed_frames.battle;
     auto options = PKMN::options();

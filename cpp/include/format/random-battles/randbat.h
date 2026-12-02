@@ -294,7 +294,8 @@ struct PRNG {
 
   int next(int from, int to) {
     seed = nextFrame(seed);
-    const uint32_t top = static_cast<uint32_t>(seed >> 32); // Use the upper 32 bits
+    const uint32_t top =
+        static_cast<uint32_t>(seed >> 32); // Use the upper 32 bits
     return from + (to - from) * ((double)top / 0x100000000);
   }
 
