@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 
 #include "common.h"
@@ -63,14 +64,20 @@ public:
                       std::lround(affine.biases.data()[i] * 64 * 127)) +
                   (shift_rounds ? (1 << (WeightScaleBits - 1)) : 0);
     }
-    for (auto i = 0; i < OutputDimensions * InputDimensions; ++i) {
-      const float raw_w = affine.weights.data()[i];
-      if (!(raw_w <= 2 && raw_w >= -2)) {
-        assert_(false,
-                std::to_string(i) + "non clamped" + std::to_string(raw_w));
+    std::fill_n(weights, OutputDimensions * PaddedInputDimensions,
+                WeightType{0});
+    for (IndexType r = 0; r < OutputDimensions; ++r) {
+      for (IndexType c = 0; c < InputDimensions; ++c) {
+        const IndexType src_i = r * InputDimensions + c;
+        const float raw_w = affine.weights.data()[src_i];
+        if (!(raw_w <= 2 && raw_w >= -2)) {
+          assert_(false, std::to_string(src_i) + "non clamped" +
+                             std::to_string(raw_w));
+        }
+        const float w = std::clamp(raw_w, -127.0f / 64, 127.0f / 64);
+        weights[get_weight_index(r * PaddedInputDimensions + c)] =
+            static_cast<int8_t>(std::lround(w * 64));
       }
-      const float w = std::clamp(raw_w, -127.0f / 64, 127.0f / 64);
-      weights[get_weight_index(i)] = static_cast<int8_t>(std::lround(w * 64));
     }
   }
 
@@ -92,14 +99,15 @@ public:
           ceil_to_multiple<IndexType>(InputDimensions, 8) / 4;
       constexpr IndexType NumRegs = OutputDimensions / OutputSimdWidth;
 
-      const auto input32 = reinterpret_cast<const std::int32_t *>(input);
       const vec_t *biasvec = reinterpret_cast<const vec_t *>(biases);
       vec_t acc[NumRegs];
       for (IndexType k = 0; k < NumRegs; ++k)
         acc[k] = biasvec[k];
 
       for (IndexType i = 0; i < NumChunks; ++i) {
-        const vec_t in0 = vec_set_32(input32[i]);
+        std::int32_t in_chunk;
+        std::memcpy(&in_chunk, input + i * 4, sizeof(in_chunk));
+        const vec_t in0 = vec_set_32(in_chunk);
         const auto col0 =
             reinterpret_cast<const vec_t *>(&weights[i * OutputDimensions * 4]);
 
@@ -122,8 +130,6 @@ public:
 #define vec_add_dpbusd_32 Simd::m256_add_dpbusd_epi32
 #define vec_hadd Simd::m256_hadd
 
-      const auto inputVector = reinterpret_cast<const vec_t *>(input);
-
       static constexpr IndexType InputSimdWidth =
           sizeof(vec_t) / sizeof(InputType);
 
@@ -134,7 +140,8 @@ public:
       const auto row0 = reinterpret_cast<const vec_t *>(&weights[0]);
 
       for (int j = 0; j < int(NumChunks); ++j) {
-        const vec_t in = inputVector[j];
+        const vec_t in = _mm256_loadu_si256(
+            reinterpret_cast<const vec_t *>(input + j * InputSimdWidth));
         vec_add_dpbusd_32(sum0, in, row0[j]);
       }
       output[0] = vec_hadd(sum0, biases[0]);

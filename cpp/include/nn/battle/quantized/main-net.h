@@ -14,7 +14,7 @@
 
 namespace NN::Battle::Quantized {
 
-template <int In, int Hidden, int ValueHidden, int PolicyHidden>
+template <int In, int Hidden, int PolicyHidden, int ValueHidden>
 struct MainNet {
   static constexpr Activation activation{Activation::clamp};
   using T = uint8_t;
@@ -24,10 +24,6 @@ struct MainNet {
   ClippedReLU<Hidden> ac0;
   AffineTransform<Hidden, Hidden> fc1;
   ClippedReLU<Hidden> ac1;
-  // value head
-  AffineTransform<Hidden, ValueHidden> value_fc2;
-  ClippedReLU<ValueHidden> value_ac2;
-  AffineTransform<ValueHidden, 1> value_fc3;
   // policy head
   AffineTransform<Hidden, PolicyHidden> p1_policy_fc2;
   ClippedReLU<PolicyHidden> p1_policy_ac2;
@@ -35,9 +31,13 @@ struct MainNet {
   AffineTransform<Hidden, PolicyHidden> p2_policy_fc2;
   ClippedReLU<PolicyHidden> p2_policy_ac2;
   AffineTransform<PolicyHidden, PolicyOut> p2_policy_fc3;
+  // value head
+  AffineTransform<Hidden, ValueHidden> value_fc2;
+  ClippedReLU<ValueHidden> value_ac2;
+  AffineTransform<ValueHidden, 1> value_fc3;
 
   std::tuple<int, int, int, int> shape() const noexcept {
-    return {In, Hidden, ValueHidden, PolicyHidden};
+    return {In, Hidden, PolicyHidden, ValueHidden};
   }
 
   void try_copy_parameters(const auto &m) {
@@ -71,12 +71,6 @@ struct MainNet {
     alignas(CacheLineSize) typename decltype(fc1)::OutputBuffer fc1_out;
     alignas(CacheLineSize) typename decltype(ac1)::OutputBuffer ac1_out;
     alignas(CacheLineSize)
-        typename decltype(value_fc2)::OutputBuffer value_fc2_out;
-    alignas(CacheLineSize)
-        typename decltype(value_ac2)::OutputBuffer value_ac2_out;
-    alignas(CacheLineSize)
-        typename decltype(value_fc3)::OutputBuffer value_fc3_out;
-    alignas(CacheLineSize)
         typename decltype(p1_policy_fc2)::OutputBuffer p1_policy_fc2_out;
     alignas(CacheLineSize)
         typename decltype(p1_policy_ac2)::OutputBuffer p1_policy_ac2_out;
@@ -88,6 +82,12 @@ struct MainNet {
         typename decltype(p2_policy_ac2)::OutputBuffer p2_policy_ac2_out;
     alignas(CacheLineSize)
         typename decltype(p2_policy_fc3)::OutputBuffer p2_policy_fc3_out;
+    alignas(CacheLineSize)
+        typename decltype(value_fc2)::OutputBuffer value_fc2_out;
+    alignas(CacheLineSize)
+        typename decltype(value_ac2)::OutputBuffer value_ac2_out;
+    alignas(CacheLineSize)
+        typename decltype(value_fc3)::OutputBuffer value_fc3_out;
     ValuePolicyBuffer() { std::memset(this, 0, sizeof(*this)); }
   };
 

@@ -16,8 +16,8 @@ static constexpr int moves_out_dim = 25;
 static constexpr int side_out_dim =
     active_out_dim + 6 * (pokemon_out_dim + moves_out_dim);
 static constexpr int hidden_dim = 64;
-static constexpr int value_hidden_dim = 32;
 static constexpr int policy_hidden_dim = 64;
+static constexpr int value_hidden_dim = 32;
 } // namespace Battle::Default
 
 namespace Build::Default {

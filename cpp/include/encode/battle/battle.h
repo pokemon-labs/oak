@@ -136,12 +136,21 @@ constexpr auto write(const std::array<PKMN::MoveSlot, 4> &moves, float *t,
   return n;
 }
 inline consteval auto get_dim_labels() {
-  std::array<std::array<char, 13>, n_dim> result{};
+  std::array<std::array<char, 15>, n_dim> result{};
   for (auto i = 0; i < n_moves; ++i) {
+    const auto &name = PKMN::Data::MOVE_CHAR_ARRAY[i + 1];
+    size_t len = 0;
+    while (len < name.size() && name[len] != '\0') {
+      ++len;
+    }
     for (auto p = 0; p < n_pp; ++p) {
-      auto index = i * n_pp + p;
-      result[index] = PKMN::Data::MOVE_CHAR_ARRAY[i + 1];
-      result[index][11] = '0' + (p + 1); // one before last cus null terminated?
+      auto &dst = result[i * n_pp + p];
+      for (size_t c = 0; c < len; ++c) {
+        dst[c] = name[c];
+      }
+      dst[len] = '_';
+      dst[len + 1] = static_cast<char>('1' + p);
+      dst[len + 2] = '\0';
     }
   }
   return result;
@@ -285,7 +294,8 @@ inline consteval auto get_dim_labels() {
   return std::array<std::array<char, 13>, n_dim>{
       {"bide", "thrashing", "charging", "binding", "invulner", "confusion",
        "mist", "focus_energy", "substitute", "recharging", "rage", "leech_seed",
-       "toxic", "light_screen", "reflect", "transform", "sub_hp"}};
+       "toxic", "light_screen", "reflect", "transform", "sub_hp",
+       "toxic_count"}};
 }
 constexpr auto dim_labels = get_dim_labels();
 } // namespace Volatiles
@@ -357,7 +367,7 @@ constexpr auto write(const PKMN::Duration &duration, float *&t,
 }
 
 inline consteval auto get_dim_labels() {
-  std::array<std::array<char, 10>, n_dim> result;
+  std::array<std::array<char, 11>, n_dim> result{};
 
   auto index = 0;
   for (auto i = 0; i < n_confusion; ++i) {

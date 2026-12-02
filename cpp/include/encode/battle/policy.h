@@ -26,8 +26,7 @@ inline uint16_t get_index(const PKMN::Side &side, auto choice) {
       // struggle
       return 0;
     }
-    auto moveid =
-        static_cast<uint16_t>(side.stored().moves[choice_data - 1].id);
+    auto moveid = static_cast<uint16_t>(side.active.moves[choice_data - 1].id);
     assert(moveid < static_cast<uint16_t>(Move::Struggle));
     assert(moveid > 0);
     return moveid - 1;

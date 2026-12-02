@@ -578,8 +578,8 @@ PYBIND11_MODULE(pyoaktrain, m) {
   m.attr("moves_out_dim") = NN::Battle::Default::moves_out_dim;
   m.attr("side_out_dim") = NN::Battle::Default::side_out_dim;
   m.attr("hidden_dim") = NN::Battle::Default::hidden_dim;
-  m.attr("value_hidden_dim") = NN::Battle::Default::value_hidden_dim;
   m.attr("policy_hidden_dim") = NN::Battle::Default::policy_hidden_dim;
+  m.attr("value_hidden_dim") = NN::Battle::Default::value_hidden_dim;
   m.attr("policy_out_dim") = Encode::Battle::Policy::n_dim;
 
   // Build net hyperparams

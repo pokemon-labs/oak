@@ -211,8 +211,8 @@ def main():
                 args.active_out_dim,
                 args.moves_out_dim,
                 args.hidden_dim,
-                args.value_hidden_dim,
                 args.policy_hidden_dim,
+                args.value_hidden_dim,
                 activation=(
                     oak.torch.Activation.clamp
                     if args.discrete

@@ -69,17 +69,21 @@ template <typename F = Format::OU> struct Tensorizer {
 
   // max number of actions when rolling out the build network
   template <size_t team_size = 6> static consteval int get_max_actions() {
-    // static_assert(legal_species.size() >= MovePool::max_size,
-    //               "This method of tightly bounding the max number of legal "
-    //               "team building actions likely doesn't work");
-    int n = 0;
     auto sizes = F::MOVE_POOL_SIZES;
     std::sort(sizes.begin(), sizes.end(), std::greater<uint8_t>());
-    for (auto i = 0; i < team_size - 1; ++i) {
-      n += (int)sizes[i];
+    int best = 0;
+    int move_sum = 0;
+    for (size_t k = 0; k <= team_size; ++k) {
+      const int species_choices =
+          (k < team_size && F::legal_species.size() > k)
+              ? static_cast<int>(F::legal_species.size() - k)
+              : 0;
+      best = std::max(best, move_sum + species_choices);
+      if (k < team_size && k < sizes.size()) {
+        move_sum += static_cast<int>(sizes[k]);
+      }
     }
-    n += F::legal_species.size() - (team_size - 1);
-    return n;
+    return best;
   }
 
   static constexpr auto n_dim{species_move_list_size};

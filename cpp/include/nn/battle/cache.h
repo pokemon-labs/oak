@@ -10,6 +10,8 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 
 namespace NN::Battle {
 
@@ -36,44 +38,69 @@ template <typename T> struct SideCache {
   };
   struct ActiveMovesCache {
     std::map<Moves, Embedding> data;
+    mutable std::shared_mutex mtx;
+    ActiveMovesCache() = default;
+    ActiveMovesCache(ActiveMovesCache &&other) noexcept
+        : data(std::move(other.data)) {}
+    ActiveMovesCache &operator=(ActiveMovesCache &&other) noexcept {
+      if (this != &other) {
+        data = std::move(other.data);
+      }
+      return *this;
+    }
     template <Activation activation>
     const T *get(NetworkBase &network, const Moves &moves) {
-      const auto dim = network.moves_net.template layer<1>().out_dim;
       auto key = Encode::Battle::Key::get_key_active(moves);
-      auto [it, inserted] = data.try_emplace(key);
-      if (inserted) {
-        // per-call scratch so concurrent lookups don't share buffers
-        std::array<float, max_active_moves_input_size> encoding_input{};
-        std::array<uint16_t, max_active_moves_input_size> encoding_indices{};
-        const auto n = Encode::Battle::Moves::write(
-            moves, encoding_input.data(), encoding_indices.data());
-        it->second = std::make_unique<T[]>(dim);
-        network.propagate_embedding<Embedding_::Moves, T, activation>(
-            encoding_input.data(), encoding_indices.data(), it->second.get(),
-            n);
+      {
+        std::shared_lock lock(mtx);
+        if (auto it = data.find(key); it != data.end()) {
+          return it->second.get();
+        }
       }
+      const auto dim = network.moves_net.template layer<1>().out_dim;
+      std::array<float, max_active_moves_input_size> encoding_input{};
+      std::array<uint16_t, max_active_moves_input_size> encoding_indices{};
+      const auto n = Encode::Battle::Moves::write(moves, encoding_input.data(),
+                                                  encoding_indices.data());
+      auto emb = std::make_unique<T[]>(dim);
+      network.propagate_embedding<Embedding_::Moves, T, activation>(
+          encoding_input.data(), encoding_indices.data(), emb.get(), n);
+      std::unique_lock lock(mtx);
+      auto [it, inserted] = data.try_emplace(key, std::move(emb));
       return it->second.get();
     }
   };
   struct ActiveCache {
     std::map<Encode::Battle::Key::ActiveKey, Embedding> data;
+    mutable std::shared_mutex mtx;
+    ActiveCache() = default;
+    ActiveCache(ActiveCache &&other) noexcept : data(std::move(other.data)) {}
+    ActiveCache &operator=(ActiveCache &&other) noexcept {
+      if (this != &other) {
+        data = std::move(other.data);
+      }
+      return *this;
+    }
     template <Activation activation>
     const T *get(NetworkBase &network, const PKMN::ActivePokemon &active,
                  const PKMN::Duration &duration) {
-      const auto dim = network.active_net.template layer<1>().out_dim;
       auto key = Encode::Battle::Key::get_key(active, duration);
-      auto [it, inserted] = data.try_emplace(key);
-      if (inserted) {
-        // per-call scratch so concurrent lookups don't share buffers
-        std::array<float, max_active_input_size> encoding_input{};
-        std::array<uint16_t, max_active_input_size> encoding_indices{};
-        const auto n = Encode::Battle::Active::write(
-            active, duration, encoding_input.data(), encoding_indices.data());
-        it->second = std::make_unique<T[]>(dim);
-        network.propagate_embedding<Embedding_::Active, T, activation>(
-            encoding_input.data(), encoding_indices.data(), it->second.get(),
-            n);
+      {
+        std::shared_lock lock(mtx);
+        if (auto it = data.find(key); it != data.end()) {
+          return it->second.get();
+        }
       }
+      const auto dim = network.active_net.template layer<1>().out_dim;
+      std::array<float, max_active_input_size> encoding_input{};
+      std::array<uint16_t, max_active_input_size> encoding_indices{};
+      const auto n = Encode::Battle::Active::write(
+          active, duration, encoding_input.data(), encoding_indices.data());
+      auto emb = std::make_unique<T[]>(dim);
+      network.propagate_embedding<Embedding_::Active, T, activation>(
+          encoding_input.data(), encoding_indices.data(), emb.get(), n);
+      std::unique_lock lock(mtx);
+      auto [it, inserted] = data.try_emplace(key, std::move(emb));
       return it->second.get();
     }
   };
@@ -118,7 +145,8 @@ template <typename T> struct SideCache {
         Status::None,      Status::Poison, Status::Burn,  Status::Freeze,
         Status::Paralysis, Status::Rest1,  Status::Rest2, Status::Rest3};
     for (auto bucket = 1; bucket <= 50; ++bucket) {
-      pokemon.hp = pokemon.stats.hp * bucket / 50;
+      pokemon.hp = std::max<uint16_t>(
+          1, static_cast<uint16_t>(pokemon.stats.hp * bucket / 50));
       for (const auto status : status_array) {
         pokemon.status = status;
         get_pokemon_embedding(pokemon, bucket, 0);
@@ -165,13 +193,23 @@ template <typename T> struct SideCache {
   }
 
   void clear() {
-    active_cache.data.clear();
-    active_moves_cache.data.clear();
-    for (auto &embedding : pokemon_cache.data) {
-      embedding.reset();
+    for (auto &c : active_cache) {
+      std::unique_lock lock(c.mtx);
+      c.data.clear();
     }
-    for (auto &embedding : pokemon_moves_cache.data) {
-      embedding.reset();
+    for (auto &c : active_moves_cache) {
+      std::unique_lock lock(c.mtx);
+      c.data.clear();
+    }
+    for (auto &c : pokemon_cache) {
+      for (auto &embedding : c.data) {
+        embedding.reset();
+      }
+    }
+    for (auto &c : pokemon_moves_cache) {
+      for (auto &embedding : c.data) {
+        embedding.reset();
+      }
     }
   }
 };
@@ -185,18 +223,22 @@ inline auto quantize_cache(const SideCache<float> &cache, uint32_t pokemon_dim,
         continue;
       }
       dest[i] = std::make_unique<uint8_t[]>(dim);
-      std::transform(
-          src[i].get(), src[i].get() + dim, dest[i].get(),
-          [](float x) { return static_cast<uint8_t>(std::lround(x * 127)); });
+      std::transform(src[i].get(), src[i].get() + dim, dest[i].get(),
+                     [](float x) {
+                       return static_cast<uint8_t>(
+                           std::lround(std::clamp(x, 0.0f, 1.0f) * 127));
+                     });
     }
   };
 
   const auto copy_map = [](const auto &src, auto &dest, auto dim) {
     for (const auto &[key, embedding] : src) {
       auto quantized = std::make_unique<uint8_t[]>(dim);
-      std::transform(
-          embedding.get(), embedding.get() + dim, quantized.get(),
-          [](float x) { return static_cast<uint8_t>(std::lround(x * 127)); });
+      std::transform(embedding.get(), embedding.get() + dim, quantized.get(),
+                     [](float x) {
+                       return static_cast<uint8_t>(
+                           std::lround(std::clamp(x, 0.0f, 1.0f) * 127));
+                     });
       dest.emplace(key, std::move(quantized));
     }
   };

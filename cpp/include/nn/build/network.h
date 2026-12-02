@@ -16,6 +16,14 @@ struct Network {
   // unused
   TeamBuildingNet value_net;
 
+  void
+  resize(uint32_t policy_hidden = Default::policy_hidden_dim,
+         uint32_t value_hidden = Default::value_hidden_dim,
+         uint32_t in_dim = Encode::Build::Tensorizer<Format::OU::Data>::n_dim) {
+    policy_net.resize(in_dim, policy_hidden, policy_hidden, in_dim);
+    value_net.resize(in_dim, value_hidden, value_hidden, 1);
+  }
+
   void initialize(auto &device) {
     policy_net.initialize(device);
     value_net.initialize(device);

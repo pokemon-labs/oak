@@ -5,6 +5,8 @@
 #include <format/ou/data.h>
 #include <train/build/trajectory.h>
 
+#include <algorithm>
+
 /*
 
 Compressed trajectory is what we actually write to disk. It assumes we are
@@ -41,8 +43,10 @@ template <typename F = Format::OU> struct CompressedTrajectory {
     Update(int a, float p) {
       assert(a >= 0);
       action = a;
-      probability = (float)std::numeric_limits<uint16_t>::max() * p;
-      if (p != 0 && probability == 0) {
+      const float clamped = std::clamp(p, 0.0f, 1.0f);
+      probability = static_cast<uint16_t>(
+          static_cast<float>(std::numeric_limits<uint16_t>::max()) * clamped);
+      if (clamped > 0.0f && probability == 0) {
         probability = 1;
       }
     }

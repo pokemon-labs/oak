@@ -183,15 +183,15 @@ PYBIND11_MODULE(pyoaksearch, m) {
       .def(
           "resize",
           [](Network &net, uint32_t ph, uint32_t po, uint32_t ah, uint32_t ao,
-             uint32_t mh, uint32_t mo, uint32_t h, uint32_t value,
-             uint32_t policy) {
+             uint32_t mh, uint32_t mo, uint32_t h, uint32_t policy,
+             uint32_t value) {
             auto network = net.get();
-            network->resize(ph, po, ah, ao, mh, mo, h, value, policy);
+            network->resize(ph, po, ah, ao, mh, mo, h, policy, value);
           },
           py::arg("pokemon_hidden"), py::arg("pokemon_out"),
           py::arg("active_hidden"), py::arg("active_out"),
           py::arg("moves_hidden"), py::arg("moves_out"), py::arg("main_hidden"),
-          py::arg("value_hidden"), py::arg("policy_hidden"))
+          py::arg("policy_hidden"), py::arg("value_hidden"))
       .def(
           "initialize",
           [](Network &net, uint64_t seed) {

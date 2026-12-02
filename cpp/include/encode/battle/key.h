@@ -2,6 +2,7 @@
 
 #include <encode/battle/battle.h>
 
+#include <bit>
 #include <tuple>
 
 namespace Encode::Battle::Key {
@@ -39,10 +40,8 @@ inline constexpr auto get_key(const PKMN::ActivePokemon &active,
   vol.set_state(0);
   vol.set_disable_left(0);
   std::get<2>(key) = vol;
-  const auto *halves = reinterpret_cast<const uint16_t *>(&duration);
-  auto d = halves[1];
-  d >>= 2;
-  std::get<3>(key) = d;
+  std::get<3>(key) =
+      static_cast<uint16_t>(std::bit_cast<uint32_t>(duration) >> 18);
   return key;
 }
 

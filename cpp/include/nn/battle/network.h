@@ -40,13 +40,13 @@ struct NetworkBase {
            6 * (rewrite_hp + pokemon_out_dim() + moves_out_dim());
   }
   void resize(uint32_t ph, uint32_t po, uint32_t ah, uint32_t ao, uint32_t mh,
-              uint32_t mo, uint32_t h, uint32_t value, uint32_t policy,
+              uint32_t mo, uint32_t h, uint32_t policy, uint32_t value,
               bool rewrite_hp = false) {
     if (auto *main = main_net_float()) {
       pokemon_net.resize(Encode::Battle::Pokemon::n_dim, ph, po);
       active_net.resize(Encode::Battle::Active::n_dim, ah, ao);
       moves_net.resize(Encode::Battle::Moves::n_dim, mh, mo);
-      main->resize(2 * side_embedding_dim(rewrite_hp), h, value, policy);
+      main->resize(2 * side_embedding_dim(rewrite_hp), h, policy, value);
     } else {
       throw std::runtime_error{"Attempting to resize quantized network"};
     }
@@ -68,7 +68,7 @@ struct NetworkBase {
     const auto go = [&](EmbeddingNet &net) {
       if constexpr (std::is_integral_v<T>) {
         const auto dim = net.layer<1>().out_dim;
-        temp.reserve(dim);
+        temp.resize(dim);
         net.propagate<activation, activation>(input, indices, temp.data(), n);
         std::transform(
             temp.begin(), temp.begin() + dim, embedding,
@@ -117,9 +117,9 @@ using FNetwork = NetworkImpl<MainNet, activation>;
 using Network = FNetwork<Activation::relu>;
 using NetworkClamped = FNetwork<Activation::clamp>;
 using NetworkScaled = FNetwork<Activation::relu_scaled>;
-template <int In, int Hidden, int ValueHidden, int PolicyHidden>
+template <int In, int Hidden, int PolicyHidden, int ValueHidden>
 using QNetwork =
-    NetworkImpl<Quantized::MainNet<In, Hidden, ValueHidden, PolicyHidden>,
+    NetworkImpl<Quantized::MainNet<In, Hidden, PolicyHidden, ValueHidden>,
                 Activation::clamp>;
 
 // #define Q32
@@ -133,14 +133,14 @@ inline auto invalid(const std::string &msg) -> std::shared_ptr<NetworkBase> {
                            " (check code for valid sizes)."};
 }
 
-template <int In, int Hidden, int ValueHidden, int PolicyHidden>
+template <int In, int Hidden, int PolicyHidden, int ValueHidden>
 auto visit_network_4(const auto &F, std::shared_ptr<NetworkBase> network) {
-  if constexpr (Hidden < ValueHidden) {
-    return Impl::invalid("Value hidden cannot be larger than hidden.");
-  } else if constexpr (Hidden < PolicyHidden) {
+  if constexpr (Hidden < PolicyHidden) {
     return Impl::invalid("Policy hidden cannot be larger than hidden.");
+  } else if constexpr (Hidden < ValueHidden) {
+    return Impl::invalid("Value hidden cannot be larger than hidden.");
   } else {
-    using Net = QNetwork<In, Hidden, ValueHidden, PolicyHidden>;
+    using Net = QNetwork<In, Hidden, PolicyHidden, ValueHidden>;
     if (!network) {
       network = std::make_shared<Net>();
     }
@@ -153,83 +153,83 @@ auto visit_network_4(const auto &F, std::shared_ptr<NetworkBase> network) {
   }
 }
 
-template <int In, int Hidden, int ValueHidden>
-auto visit_network_3(int policy_hidden, const auto &F,
-                     std::shared_ptr<NetworkBase> network) {
-  switch (policy_hidden) {
-#ifdef Q32
-  case 32:
-    return visit_network_4<In, Hidden, ValueHidden, 32>(F, std::move(network));
-#endif
-#ifdef Q64
-  case 64:
-    return visit_network_4<In, Hidden, ValueHidden, 64>(F, std::move(network));
-#endif
-#ifdef Q128
-  case 128:
-    return visit_network_4<In, Hidden, ValueHidden, 128>(F, std::move(network));
-#endif
-#ifdef Q256
-  case 256:
-    return visit_network_4<In, Hidden, ValueHidden, 256>(F, std::move(network));
-#endif
-
-  default:
-    return Impl::invalid("Policy hidden: " + std::to_string(policy_hidden));
-  }
-}
-
-template <int In, int Hidden>
-auto visit_network_2(int value_hidden, int policy_hidden, const auto &F,
+template <int In, int Hidden, int PolicyHidden>
+auto visit_network_3(int value_hidden, const auto &F,
                      std::shared_ptr<NetworkBase> network) {
   switch (value_hidden) {
 #ifdef Q32
   case 32:
-    return visit_network_3<In, Hidden, 32>(policy_hidden, F,
-                                           std::move(network));
+    return visit_network_4<In, Hidden, PolicyHidden, 32>(F, std::move(network));
 #endif
 #ifdef Q64
   case 64:
-    return visit_network_3<In, Hidden, 64>(policy_hidden, F,
-                                           std::move(network));
+    return visit_network_4<In, Hidden, PolicyHidden, 64>(F, std::move(network));
 #endif
 #ifdef Q128
   case 128:
-    return visit_network_3<In, Hidden, 128>(policy_hidden, F,
-                                            std::move(network));
+    return visit_network_4<In, Hidden, PolicyHidden, 128>(F,
+                                                          std::move(network));
 #endif
 #ifdef Q256
   case 256:
-    return visit_network_3<In, Hidden, 256>(policy_hidden, F,
-                                            std::move(network));
+    return visit_network_4<In, Hidden, PolicyHidden, 256>(F,
+                                                          std::move(network));
 #endif
+
   default:
     return Impl::invalid("Value hidden: " + std::to_string(value_hidden));
   }
 }
 
+template <int In, int Hidden>
+auto visit_network_2(int policy_hidden, int value_hidden, const auto &F,
+                     std::shared_ptr<NetworkBase> network) {
+  switch (policy_hidden) {
+#ifdef Q32
+  case 32:
+    return visit_network_3<In, Hidden, 32>(value_hidden, F, std::move(network));
+#endif
+#ifdef Q64
+  case 64:
+    return visit_network_3<In, Hidden, 64>(value_hidden, F, std::move(network));
+#endif
+#ifdef Q128
+  case 128:
+    return visit_network_3<In, Hidden, 128>(value_hidden, F,
+                                            std::move(network));
+#endif
+#ifdef Q256
+  case 256:
+    return visit_network_3<In, Hidden, 256>(value_hidden, F,
+                                            std::move(network));
+#endif
+  default:
+    return Impl::invalid("Policy hidden: " + std::to_string(policy_hidden));
+  }
+}
+
 template <int In>
-auto visit_network_1(int hidden, int value_hidden, int policy_hidden,
+auto visit_network_1(int hidden, int policy_hidden, int value_hidden,
                      const auto &F, std::shared_ptr<NetworkBase> network) {
   switch (hidden) {
 #ifdef Q32
   case 32:
-    return visit_network_2<In, 32>(value_hidden, policy_hidden, F,
+    return visit_network_2<In, 32>(policy_hidden, value_hidden, F,
                                    std::move(network));
 #endif
 #ifdef Q64
   case 64:
-    return visit_network_2<In, 64>(value_hidden, policy_hidden, F,
+    return visit_network_2<In, 64>(policy_hidden, value_hidden, F,
                                    std::move(network));
 #endif
 #ifdef Q128
   case 128:
-    return visit_network_2<In, 128>(value_hidden, policy_hidden, F,
+    return visit_network_2<In, 128>(policy_hidden, value_hidden, F,
                                     std::move(network));
 #endif
 #ifdef Q256
   case 256:
-    return visit_network_2<In, 256>(value_hidden, policy_hidden, F,
+    return visit_network_2<In, 256>(policy_hidden, value_hidden, F,
                                     std::move(network));
 #endif
   default:
@@ -238,16 +238,16 @@ auto visit_network_1(int hidden, int value_hidden, int policy_hidden,
 }
 } // namespace Impl
 
-inline auto visit_quantized_network(int in, int hidden, int value_hidden,
-                                    int policy_hidden, const auto &F,
+inline auto visit_quantized_network(int in, int hidden, int policy_hidden,
+                                    int value_hidden, const auto &F,
                                     std::shared_ptr<NetworkBase> network = {}) {
   switch (in) {
   case 768:
-    return Impl::visit_network_1<768>(hidden, value_hidden, policy_hidden, F,
+    return Impl::visit_network_1<768>(hidden, policy_hidden, value_hidden, F,
                                       std::move(network));
   // case 1536:
-  //   // active 102, pokemon 61, moves 50.
-  //   return Impl::visit_network_1<1536>(hidden, value_hidden, policy_hidden,
+  //   // active 102, pokemon 61, moves 50.
+  //   return Impl::visit_network_1<1536>(hidden, policy_hidden, value_hidden,
   //   F,
   //                                      std::move(network));
   default:
@@ -267,8 +267,8 @@ void visit_network(std::shared_ptr<NetworkBase> network, const auto &F) {
     F(*net);
   } else if (network->main_net_float() == nullptr) {
     // quantized
-    const auto [i, h, v, p] = network->shape();
-    visit_quantized_network(i, h, v, p, F, network);
+    const auto [i, h, p, v] = network->shape();
+    visit_quantized_network(i, h, p, v, F, network);
   } else {
     assert(false);
   }

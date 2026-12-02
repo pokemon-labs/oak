@@ -2,11 +2,46 @@
 
 #include <libpkmn/pkmn.h>
 
+#include <algorithm>
+#include <cstring>
 #include <istream>
+#include <type_traits>
 
 // std::tuple<uint16_t, uint16_t, uint16_t> VERSION = {1, 1, 0};
 
 namespace Train::Battle {
+
+template <typename T>
+inline void write_bytes(char *buffer, size_t &index, const T &value) noexcept {
+  static_assert(std::is_trivially_copyable_v<T>);
+  std::memcpy(buffer + index, &value, sizeof(T));
+  index += sizeof(T);
+}
+
+template <typename T>
+inline void write_bytes(char *buffer, size_t &index, const T *data,
+                        size_t count) noexcept {
+  static_assert(std::is_trivially_copyable_v<T>);
+  const size_t bytes = count * sizeof(T);
+  std::memcpy(buffer + index, data, bytes);
+  index += bytes;
+}
+
+template <typename T>
+inline void read_bytes(const char *buffer, size_t &index, T &value) noexcept {
+  static_assert(std::is_trivially_copyable_v<T>);
+  std::memcpy(&value, buffer + index, sizeof(T));
+  index += sizeof(T);
+}
+
+template <typename T>
+inline void read_bytes(const char *buffer, size_t &index, T *data,
+                       size_t count) noexcept {
+  static_assert(std::is_trivially_copyable_v<T>);
+  const size_t bytes = count * sizeof(T);
+  std::memcpy(data, buffer + index, bytes);
+  index += bytes;
+}
 
 template <typename in_type, typename out_type>
 constexpr out_type compress_probs(in_type x) {
@@ -16,7 +51,9 @@ constexpr out_type compress_probs(in_type x) {
                     "Signed integral types not supported to store probs.");
       return {};
     } else {
-      return x * std::numeric_limits<out_type>::max();
+      const in_type clamped = std::clamp(x, in_type{0}, in_type{1});
+      return static_cast<out_type>(clamped *
+                                   std::numeric_limits<out_type>::max());
     }
   } else {
     return static_cast<out_type>(x);
@@ -86,54 +123,45 @@ struct CompressedFramesImpl {
     size_t n_bytes() const { return n_bytes_static(p1.k, p2.k); }
 
     bool write(char *const buffer) const {
-      auto index = 0;
-      const auto write = [buffer, &index](const auto &data, auto s) {
-        if constexpr (requires { data.data(); }) {
-          std::memcpy(buffer + index,
-                      reinterpret_cast<const char *>(data.data()), s);
-        } else {
-          std::memcpy(buffer + index, reinterpret_cast<const char *>(&data), s);
-        }
-        index += s;
-      };
-      MN mn = (p1.k - 1) | ((p2.k - 1) << 4);
-      write(mn, 1);
-      write(p1.choice, 1);
-      write(p2.choice, 1);
-      write(iterations, sizeof(Iter));
-      write(empirical_value, sizeof(value_type));
-      write(nash_value, sizeof(value_type));
-      write(p1.empirical, p1.k * sizeof(policy_type));
-      write(p1.nash, p1.k * sizeof(policy_type));
-      write(p2.empirical, p2.k * sizeof(policy_type));
-      write(p2.nash, p2.k * sizeof(policy_type));
+      assert(p1.k >= 1 && p1.k <= 9 && p2.k >= 1 && p2.k <= 9);
+      size_t index = 0;
+      const MN mn = (p1.k - 1) | ((p2.k - 1) << 4);
+      write_bytes(buffer, index, mn);
+      write_bytes(buffer, index, p1.choice);
+      write_bytes(buffer, index, p2.choice);
+      write_bytes(buffer, index, iterations);
+      write_bytes(buffer, index, empirical_value);
+      write_bytes(buffer, index, nash_value);
+      write_bytes(buffer, index, p1.empirical.data(), p1.k);
+      write_bytes(buffer, index, p1.nash.data(), p1.k);
+      write_bytes(buffer, index, p2.empirical.data(), p2.k);
+      write_bytes(buffer, index, p2.nash.data(), p2.k);
       assert(index == n_bytes());
       return true;
     }
 
-    bool read(const char *buffer) {
-      auto index = 0;
-      const auto read = [buffer, &index](auto &data, auto s) {
-        if constexpr (requires { data.data(); }) {
-          std::memcpy(reinterpret_cast<char *>(data.data()), buffer + index, s);
-        } else {
-          std::memcpy(reinterpret_cast<char *>(&data), buffer + index, s);
-        }
-        index += s;
-      };
+    bool read(const char *buffer,
+              size_t max_bytes = std::numeric_limits<size_t>::max()) {
+      if (max_bytes < sizeof(MN)) {
+        return false;
+      }
+      size_t index = 0;
       MN mn;
-      read(mn, 1);
+      read_bytes(buffer, index, mn);
       p1.k = (mn % 16) + 1;
       p2.k = (mn / 16) + 1;
-      read(p1.choice, 1);
-      read(p2.choice, 1);
-      read(iterations, sizeof(Iter));
-      read(empirical_value, sizeof(value_type));
-      read(nash_value, sizeof(value_type));
-      read(p1.empirical, p1.k * sizeof(policy_type));
-      read(p1.nash, p1.k * sizeof(policy_type));
-      read(p2.empirical, p2.k * sizeof(policy_type));
-      read(p2.nash, p2.k * sizeof(policy_type));
+      if (p1.k > 9 || p2.k > 9 || n_bytes() > max_bytes) {
+        return false;
+      }
+      read_bytes(buffer, index, p1.choice);
+      read_bytes(buffer, index, p2.choice);
+      read_bytes(buffer, index, iterations);
+      read_bytes(buffer, index, empirical_value);
+      read_bytes(buffer, index, nash_value);
+      read_bytes(buffer, index, p1.empirical.data(), p1.k);
+      read_bytes(buffer, index, p1.nash.data(), p1.k);
+      read_bytes(buffer, index, p2.empirical.data(), p2.k);
+      read_bytes(buffer, index, p2.nash.data(), p2.k);
       assert(index == n_bytes());
       return true;
     }
@@ -180,40 +208,45 @@ struct CompressedFramesImpl {
   }
 
   bool write(char *buffer) const {
-    auto index = 0;
-    *reinterpret_cast<Offset *>(buffer + index) = n_bytes();
-    index += sizeof(Offset);
-    *reinterpret_cast<FrameCount *>(buffer + index) = updates.size();
-    index += sizeof(FrameCount);
-    std::memcpy(buffer + index, battle.bytes, sizeof(pkmn_gen1_battle));
-    index += sizeof(pkmn_gen1_battle);
-    buffer[index] = static_cast<char>(result);
-    index += 1;
+    size_t index = 0;
+    const Offset total_bytes = n_bytes();
+    const FrameCount n_updates = static_cast<FrameCount>(updates.size());
+    write_bytes(buffer, index, total_bytes);
+    write_bytes(buffer, index, n_updates);
+    write_bytes(buffer, index, battle.bytes, sizeof(pkmn_gen1_battle));
+    write_bytes(buffer, index, result);
     for (const auto &update : updates) {
       const auto n = update.n_bytes();
       update.write(buffer + index);
       index += n;
     }
-    assert(index == n_bytes());
+    assert(index == total_bytes);
     return true;
   }
 
   bool read(const char *buffer) {
-    uint32_t index = 0;
-    const Offset buffer_length =
-        *reinterpret_cast<const Offset *>(buffer + index);
-    index += sizeof(Offset);
-    const FrameCount n_updates =
-        *reinterpret_cast<const FrameCount *>(buffer + index);
-    index += sizeof(FrameCount);
-    std::memcpy(battle.bytes, buffer + index, sizeof(pkmn_gen1_battle));
-    index += sizeof(pkmn_gen1_battle);
-    result = buffer[index];
-    index += 1;
+    constexpr size_t header_bytes = sizeof(Offset) + sizeof(FrameCount) +
+                                    sizeof(pkmn_gen1_battle) +
+                                    sizeof(pkmn_result);
+    size_t index = 0;
+    Offset buffer_length;
+    FrameCount n_updates;
+    read_bytes(buffer, index, buffer_length);
+    read_bytes(buffer, index, n_updates);
+    if (buffer_length < header_bytes) {
+      return false;
+    }
+    read_bytes(buffer, index, battle.bytes, sizeof(pkmn_gen1_battle));
+    read_bytes(buffer, index, result);
+    updates.clear();
+    updates.reserve(n_updates);
     while (index < buffer_length) {
       updates.emplace_back();
       auto &update = updates.back();
-      update.read(buffer + index);
+      if (!update.read(buffer + index, buffer_length - index)) {
+        updates.pop_back();
+        return false;
+      }
       index += update.n_bytes();
     }
     assert(updates.size() == n_updates);

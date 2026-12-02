@@ -107,9 +107,9 @@ public:
       return false;
     } else if (auto net = std::dynamic_pointer_cast<NN::Battle::NetworkClamped>(
                    network)) {
-      const auto [in, h, v, p] = network->shape();
+      const auto [in, h, p, v] = network->shape();
       auto *m = network->main_net_float();
-      auto q = NN::Battle::visit_quantized_network(in, h, v, p, [m](auto &net) {
+      auto q = NN::Battle::visit_quantized_network(in, h, p, v, [m](auto &net) {
         net.main_net.try_copy_parameters(*m);
       });
       q->pokemon_net = network->pokemon_net;

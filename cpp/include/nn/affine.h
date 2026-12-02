@@ -24,13 +24,14 @@ public:
   using MatrixRowMajor =
       Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 
-  uint32_t in_dim;
-  uint32_t out_dim;
+  uint32_t in_dim{0};
+  uint32_t out_dim{0};
   Matrix weights;
   Vector biases;
 
   bool operator==(const Affine &other) const noexcept {
-    return (biases == other.biases) && (weights == other.weights);
+    return (in_dim == other.in_dim) && (out_dim == other.out_dim) &&
+           (biases == other.biases) && (weights == other.weights);
   }
 
   void resize(uint32_t in, uint32_t out) {
@@ -86,6 +87,7 @@ public:
       output = output.cwiseMax(0.0f).cwiseMin(1.0f);
     } else if constexpr (activation == relu_scaled) {
       output = output.cwiseMax(0.0f);
+      // TODO handle out_dim % 32 remainder when NetworkScaled is implemented
       const int chunks = out_dim / 32;
       for (int i = 0; i < chunks; ++i) {
         auto chunk = output.segment(i * 32, 32);

@@ -264,20 +264,20 @@ class MainNet(nn.Module):
         self,
         in_dim,
         hidden_dim,
-        value_hidden_dim,
         policy_hidden_dim,
+        value_hidden_dim,
         policy_out_dim,
         activation=Activation.relu,
     ):
         super().__init__()
         self.fc0 = Affine(in_dim, hidden_dim, activation)
         self.fc1 = Affine(hidden_dim, hidden_dim, activation)
-        self.value_fc1 = Affine(hidden_dim, value_hidden_dim, activation)
-        self.value_fc2 = Affine(value_hidden_dim, 1, Activation.none)
         self.policy1_fc1 = Affine(hidden_dim, policy_hidden_dim, activation)
         self.policy1_fc2 = Affine(policy_hidden_dim, policy_out_dim, Activation.none)
         self.policy2_fc1 = Affine(hidden_dim, policy_hidden_dim, activation)
         self.policy2_fc2 = Affine(policy_hidden_dim, policy_out_dim, Activation.none)
+        self.value_fc1 = Affine(hidden_dim, value_hidden_dim, activation)
+        self.value_fc2 = Affine(value_hidden_dim, 1, Activation.none)
 
     def set_activation(self, act):
         self.fc0.activation = act
@@ -399,8 +399,8 @@ class BattleNetwork(torch.nn.Module):
         aod=oak.train.active_out_dim,
         mod=oak.train.moves_out_dim,
         hd=oak.train.hidden_dim,
-        vhd=oak.train.value_hidden_dim,
         pohd=oak.train.policy_hidden_dim,
+        vhd=oak.train.value_hidden_dim,
         activation=Activation.relu,
     ):
         super().__init__()
@@ -412,8 +412,8 @@ class BattleNetwork(torch.nn.Module):
         self.moves_out_dim = mod
         self.side_out_dim = aod + 6 * (pod + mod)
         self.hidden_dim = hd
-        self.value_hidden_dim = vhd
         self.policy_hidden_dim = pohd
+        self.value_hidden_dim = vhd
         self.activation = activation
 
         self.pokemon_net = EmbeddingNet(
@@ -440,8 +440,8 @@ class BattleNetwork(torch.nn.Module):
         self.main_net = MainNet(
             2 * self.side_out_dim,
             self.hidden_dim,
-            self.value_hidden_dim,
             self.policy_hidden_dim,
+            self.value_hidden_dim,
             self.policy_out_dim,
             activation=activation,
         )
