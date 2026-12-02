@@ -1,4 +1,5 @@
 import os
+import math
 import argparse
 import random
 import time
@@ -187,6 +188,9 @@ def main():
     assert (
         not args.in_place or args.network_path
     ), "--network-path must be provided when --in-place is used."
+    assert not (
+        args.no_value_loss and args.no_policy_loss
+    ), "Cannot disable both value loss and policy loss."
 
     import torch
     import oak.torch
@@ -216,10 +220,8 @@ def main():
     def masked_cross_entropy(logit, target):
         log_probs = torch.log_softmax(logit, dim=-1)
         log_probs = log_probs.masked_fill(torch.isneginf(log_probs), 0)
-        support_size = (target != 0).sum(dim=1).clamp_min(1)
         ce = -target * log_probs
-        loss_per_sample = ce.sum(dim=1) / support_size
-        return loss_per_sample.mean()
+        return ce.sum(dim=1).mean()
 
     def loss(
         input: oak.torch.EncodedBattleFrames,
@@ -234,9 +236,11 @@ def main():
         value_empirical_weight = args.value_empirical_weight
         value_score_weight = args.value_score_weight
 
-        assert (
-            value_nash_weight + value_empirical_weight + value_score_weight
-        ) == 1, "value target weights don't sum to 1"
+        assert math.isclose(
+            value_nash_weight + value_empirical_weight + value_score_weight,
+            1.0,
+            abs_tol=1e-6,
+        ), "value target weights don't sum to 1"
         value_target = (
             value_nash_weight * input.nash_value[:size]
             + value_empirical_weight * input.empirical_value[:size]
@@ -246,7 +250,7 @@ def main():
         # Policy target
         policy_nash_weight = args.policy_nash_weight
         policy_empirical_weight = 1 - policy_nash_weight
-        assert (policy_nash_weight + policy_empirical_weight) == 1
+        assert 0.0 <= policy_nash_weight <= 1.0, "policy nash weight must be in [0, 1]"
 
         p1_policy_target = (
             policy_empirical_weight * input.empirical_policies[:size, 0]
@@ -258,12 +262,13 @@ def main():
         )
 
         loss = 0.0
+        value_loss = None
 
         if not args.no_value_loss:
             loss = loss + torch.nn.functional.mse_loss(
                 output.value[:size], value_target
             )
-        value_loss = loss.detach().clone()
+            value_loss = loss.detach().clone()
         p1_policy_loss, p2_policy_loss = None, None
 
         if not args.no_policy_loss:
@@ -341,11 +346,13 @@ def main():
         activation=(
             oak.torch.Activation.clamp if args.discrete else oak.torch.Activation.relu
         ),
-    ).to(device)
+    )
 
     if args.network_path:
         with open(args.network_path, "rb") as f:
             network.read_parameters(f)
+
+    network = network.to(device)
 
     # Optimizer must be constructed after read_parameters: read_parameters
     # rebuilds each Affine's nn.Linear submodule with fresh Parameter
@@ -366,7 +373,6 @@ def main():
     print(f"Initial network hash: {network.hash()}")
 
     encoded_frames = oak.train.EncodedBattleFrames(args.batch_size)
-    encoded_frames_torch = oak.torch.EncodedBattleFrames(encoded_frames).to(device)
 
     output_buffer = oak.train.OutputBuffer(
         args.batch_size, args.pokemon_out_dim, args.active_out_dim
@@ -374,23 +380,15 @@ def main():
 
     sample_indexer = oak.train.SampleIndexer()
 
-    remaining_steps = max(args.steps - start_step, 0) if args.steps >= 0 else None
-    step_iterator = (
-        range(remaining_steps) if remaining_steps is not None else itertools.count()
-    )
+    step = start_step
 
-    skipped_steps = -start_step
-
-    for s in step_iterator:
+    while args.steps < 0 or step < args.steps:
 
         while suspended:
             time.sleep(0.1)
 
-        step = s - skipped_steps
-
         data_files, enough = oak.common_args.get_files(args, ".battle.data")
         if not enough:
-            skipped_steps += 1
             continue
 
         sample_indexer.prune(data_files)
@@ -408,13 +406,14 @@ def main():
         )
 
         if samples_read < args.batch_size:
-            skipped_steps += 1
             print("Error during sampling, continuing...")
             continue
 
+        encoded_frames_torch = oak.torch.EncodedBattleFrames(encoded_frames)
         if not args.no_apply_symmetries:
             encoded_frames_torch.permute_pokemon()
             encoded_frames_torch.permute_sides()
+        encoded_frames_torch = encoded_frames_torch.to(device)
 
         output_buffer_torch = oak.torch.OutputBuffer(output_buffer).to(device)
         network.inference(
@@ -438,6 +437,7 @@ def main():
         oak.common_args.save_and_decay(
             args, network, optimizer.opt, step, ".battle.net"
         )
+        step += 1
 
 
 if __name__ == "__main__":

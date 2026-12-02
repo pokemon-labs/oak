@@ -32,7 +32,3 @@ def oak_search_test():
 
 def benchmark():
     _run_binary("benchmark")
-
-
-def chall():
-    _run_binary("chall")

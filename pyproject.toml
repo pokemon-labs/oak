@@ -19,6 +19,5 @@ bot = ["websockets>=13", "requests"]
 
 [project.scripts]
 benchmark = "oak.scripts.cli:benchmark"
-chall = "oak.scripts.cli:chall"
 oak-search-test =  "oak.scripts.cli:oak_search_test"
 oak-bot = "oak.bot.__main__:run"

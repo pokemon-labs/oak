@@ -57,7 +57,9 @@ def main():
             rebuilt = scatter(
                 getattr(s, name + "_idx").cpu(), getattr(s, name + "_val").cpu(), dim
             )
-            worst_in = max(worst_in, (rebuilt - getattr(d, name).cpu()).abs().max().item())
+            worst_in = max(
+                worst_in, (rebuilt - getattr(d, name).cpu()).abs().max().item()
+            )
         for t in oak.torch.Batch.TARGETS:
             assert torch.equal(getattr(d, t), getattr(s, t)), t
         with torch.no_grad():

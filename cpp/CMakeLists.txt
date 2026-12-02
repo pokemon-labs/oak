@@ -39,13 +39,11 @@ create_library(libpkmn_chance_debug Debug chance)
 
 add_library(libpkmn_client INTERFACE)
 target_link_libraries(libpkmn_client INTERFACE
-  $<$<CONFIG:Debug>:libpkmn_client_debug>
-  $<$<CONFIG:Release>:libpkmn_client_release>
+  $<IF:$<CONFIG:Debug>,libpkmn_client_debug,libpkmn_client_release>
 )
 add_library(libpkmn_chance INTERFACE)
 target_link_libraries(libpkmn_chance INTERFACE
-  $<$<CONFIG:Debug>:libpkmn_chance_debug>
-  $<$<CONFIG:Release>:libpkmn_chance_release>
+  $<IF:$<CONFIG:Debug>,libpkmn_chance_debug,libpkmn_chance_release>
 )
 
 target_compile_definitions(libpkmn_client INTERFACE LOG CHANCE CALC)

@@ -6,15 +6,11 @@ class BinaryDistribution(Distribution):
     def has_ext_modules(self):
         return True
 
-    def get_tag(self):
-        return "py3", "none", "linux_x86_64"
-
 
 def get_paths(directory):
     return [
         f"_native/{directory}/*.so",
         f"_bin/{directory}/search-test",
-        f"_bin/{directory}/chall",
         f"_bin/{directory}/benchmark",
     ]
 

@@ -57,62 +57,6 @@ def battle_frame_stats():
         print(f"{key}: {iteration_counts[key]}")
 
 
-def build_trajectory_stats():
-    fn_parser = parser.add_argument_group("")
-    args = parser.parse_args()
-
-    # using only the head gives most recent files
-    files = oak.util.find_data_files(".", ext=".build.data")
-    assert len(files) > 0, "No build files found in cwd"
-
-    import oak.train
-
-    from random import sample
-
-    build_trajectories, read = oak.train.read_build_trajectories(files, 1024, 1)
-    print(build_trajectories.size, read)
-    assert build_trajectories.size == read, f"Bad read from {file}."
-    for i in range(min(10, build_trajectories.size)):
-        index = sample(list(range(build_trajectories.size)), 1)[0]
-        print(f"Sample {index}:")
-        species_move = [
-            oak.train.species_move_list[_]
-            for _ in build_trajectories.action[index].reshape(-1)
-        ]
-        names = []
-        for sm in species_move:
-            s, m = sm
-            names.append(oak.species_id(s) + " " + oak.move_id(m))
-        selection_probs = [
-            int(1000 * float(_)) / 10
-            for _ in build_trajectories.policy[index].reshape(-1)
-        ]
-        actions = build_trajectories.action[index].reshape(-1)
-
-        data = [
-            f"{n}:{p}" for n, p, a in zip(names, selection_probs, actions) if a >= 0
-        ]
-
-        l = 31
-        print(data)
-        print("value", build_trajectories.value[index].item())
-        print("score", build_trajectories.score[index].item())
-        # continue
-        print("actions", build_trajectories.action[index, :l])
-        print("legal actions mask", build_trajectories.mask[index, :l, :20])
-        print("log probs", np.log(build_trajectories.policy[index, :l]))
-        print(
-            "start/end",
-            np.concatenate(
-                [
-                    build_trajectories.start[index, :l],
-                    build_trajectories.end[index, :l],
-                ],
-                axis=0,
-            ),
-        )
-
-
 def create_team():
     fn_parser = parser.add_argument_group("")
     fn_parser.add_argument("--teams", default=1, type=int)
@@ -160,7 +104,9 @@ def create_team():
                         t[get_index(self.species, m)] = 1.0
                 else:
                     # delete move choices
-                    for m, index in enumerate(oak.species_move_table[self.species]):
+                    for m, index in enumerate(
+                        oak.train.species_move_table[self.species]
+                    ):
                         if index >= 0:
                             t[index] = 0.0
 
@@ -252,7 +198,7 @@ def create_team():
                 clear_species(mask)
 
             logits, _ = network.forward(encoded_team)
-            index, p, q = sample_masked_logits(logits * args.temp, mask)
+            index, p, q = sample_masked_logits(logits, mask)
             species, move = oak.train.species_move_list[index]
             update_team(team, species, move)
 
@@ -278,7 +224,7 @@ def main():
             exit()
 
     print(
-        f"Bad 'main' value, expected one of: {", ".join([key for key, func in program_data])}"
+        f"Bad 'main' value, expected one of: {', '.join([key for key, func in program_data])}"
     )
 
 

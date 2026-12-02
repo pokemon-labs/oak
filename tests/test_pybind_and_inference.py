@@ -17,7 +17,9 @@ import oak.torch
 import oak.train
 
 
-def _generate_sample_games(workdir: str, max_battles: int = 3) -> list[tuple[bytes, int]]:
+def _generate_sample_games(
+    workdir: str, max_battles: int = 3
+) -> list[tuple[bytes, int]]:
     out_dir = os.path.join(workdir, "gen")
     cmd = [
         sys.executable,
@@ -40,8 +42,12 @@ def _generate_sample_games(workdir: str, max_battles: int = 3) -> list[tuple[byt
         "--seed",
         "42",
     ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    data_files = sorted(glob.glob(os.path.join(workdir, "**", "*.battle.data"), recursive=True))
+    subprocess.run(
+        cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    data_files = sorted(
+        glob.glob(os.path.join(workdir, "**", "*.battle.data"), recursive=True)
+    )
     assert data_files, f"No .battle.data files generated in {workdir}"
     buffers = []
     for path in data_files:
@@ -167,7 +173,13 @@ class TestInferenceConsistency(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmpdir.cleanup()
 
-    def _run_parity(self, torch_net, quantize: bool = False, use_cache: bool = False, eps: float = 1e-4):
+    def _run_parity(
+        self,
+        torch_net,
+        quantize: bool = False,
+        use_cache: bool = False,
+        eps: float = 1e-4,
+    ):
         torch_net.eval()
         if quantize:
             torch_net.clamp_parameters()
@@ -235,7 +247,9 @@ class TestInferenceConsistency(unittest.TestCase):
             self.assertLess(sides_diff, 1e-4)
 
             val_diff = torch.abs(py_out.value - cpp_out.value).max().item()
-            logit_diff = torch.abs(py_out.policy_logit - cpp_out.policy_logit).max().item()
+            logit_diff = (
+                torch.abs(py_out.policy_logit - cpp_out.policy_logit).max().item()
+            )
             self.assertLess(val_diff, eps)
             self.assertLess(logit_diff, eps)
 
@@ -259,7 +273,15 @@ class TestInferenceConsistency(unittest.TestCase):
     def test_non_default_dims(self):
         torch.manual_seed(3)
         net = oak.torch.BattleNetwork(
-            phd=32, ahd=16, mhd=16, pod=16, aod=16, mod=16, hd=64, vhd=16, pohd=16,
+            phd=32,
+            ahd=16,
+            mhd=16,
+            pod=16,
+            aod=16,
+            mod=16,
+            hd=64,
+            vhd=16,
+            pohd=16,
             activation=oak.torch.Activation.relu,
         )
         self._run_parity(net, quantize=False, use_cache=False, eps=1e-4)

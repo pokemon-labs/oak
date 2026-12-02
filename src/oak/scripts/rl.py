@@ -146,25 +146,6 @@ oak.scripts.battle.add_local_args(battle_parser, "", True)
 oak.common_args.add_common_args(build_parser, "build", True)
 oak.scripts.build.add_local_args(build_parser, "build", True)
 
-parser.add_argument(
-    "--generate-path",
-    type=str,
-    default="release/generate",
-    help="Path to generate binary",
-)
-parser.add_argument(
-    "--battle-path",
-    type=str,
-    default="py/battle.py",
-    help="Path to battle.py script",
-)
-parser.add_argument(
-    "--build-path",
-    type=str,
-    default="py/build.py",
-    help="Path to build.py script",
-)
-
 
 def main():
 
@@ -186,8 +167,12 @@ def main():
     # arg set
     if args.device is None:
         args.device = "cuda" if torch.cuda.is_available() else "cpu"
+    if args.build_device is None:
+        args.build_device = "cuda" if torch.cuda.is_available() else "cpu"
     if args.t1_budget is None:
         args.t1_budget = args.budget
+    if args.fast_search_prob > 0 and args.fast_budget >= args.budget:
+        raise ValueError("--fast-budget must be < --budget when --fast-search-prob > 0")
 
     # paths set
     now = datetime.datetime.now()
@@ -252,7 +237,7 @@ def main():
         f"--fast-budget={args.fast_budget}",
         f"--t1-budget={args.t1_budget}",
         f"--bandit={args.bandit}",
-        f"--eval={network_path if use_battle else "mc"}",
+        f"--eval={network_path if use_battle else 'mc'}",
         f"--policy-mode={args.policy_mode}",
         f"--fast-policy-mode={args.fast_policy_mode}",
         f"--policy-temp={args.policy_temp}",
@@ -277,8 +262,8 @@ def main():
 
     def get_common_cmd(args, prefix):
         p = prefix or ""
-        return [
-            f"--network-path={network_path if prefix == "" else build_network_path}",
+        cmd = [
+            f"--network-path={network_path if prefix == '' else build_network_path}",
             f"--data-dir={data_dir}",
             "--in-place",
             f"--device={getattr(args, f'{p}device')}",
@@ -294,6 +279,12 @@ def main():
             f"--checkpoint={getattr(args, f'{p}checkpoint')}",
             f"--delete-window={getattr(args, f'{p}delete_window')}",
         ]
+        seed = getattr(args, f"{p}seed")
+        if seed is not None:
+            cmd.append(f"--seed={seed}")
+        return cmd
+
+    min_iterations = args.fast_budget + 1 if args.fast_search_prob > 0 else 1
 
     battle_cmd = (
         [
@@ -306,15 +297,24 @@ def main():
         + get_common_cmd(args, "")
         + [
             f"--max-battle-length={args.max_battle_length}",
-            f"--min-iterations={args.fast_budget + 1}",
+            f"--min-iterations={min_iterations}",
             f"--value-nash-weight={args.value_nash_weight}",
             f"--value-empirical-weight={args.value_empirical_weight}",
             f"--value-score-weight={args.value_score_weight}",
             f"--policy-nash-weight={args.policy_nash_weight}",
             f"--policy-loss-weight={args.policy_loss_weight}",
+            f"--print-window={args.print_window}",
             # Don't need to pass network hyperparams since those are overwritten by the read
         ]
     )
+    if args.no_value_loss:
+        battle_cmd.append("--no-value-loss")
+    if args.no_policy_loss:
+        battle_cmd.append("--no-policy-loss")
+    if args.no_apply_symmetries:
+        battle_cmd.append("--no-apply-symmetries")
+    if args.clamp_parameters:
+        battle_cmd.append("--clamp-parameters")
 
     build_cmd = (
         [
@@ -329,7 +329,7 @@ def main():
             f"--trajectories-per-step={args.build_trajectories_per_step}",
             f"--keep-prob={args.build_keep_prob}",
             f"--value-weight={args.build_value_weight}",
-            f"--entropy-loss-weight={args.build_entropy_loss_weight}",
+            f"--policy-loss-weight={args.build_policy_loss_weight}",
             f"--value-loss-weight={args.build_value_loss_weight}",
             f"--entropy-loss-weight={args.build_entropy_loss_weight}",
             f"--gamma={args.build_gamma}",
@@ -348,6 +348,7 @@ def main():
         stderr=subprocess.STDOUT,
         text=False,
         bufsize=1,
+        start_new_session=True,
     )
 
     battle_proc = None
@@ -358,6 +359,7 @@ def main():
             stderr=subprocess.STDOUT,
             text=False,
             bufsize=1,
+            start_new_session=True,
         )
 
     build_proc = None
@@ -368,6 +370,7 @@ def main():
             stderr=subprocess.STDOUT,
             text=False,
             bufsize=1,
+            start_new_session=True,
         )
 
     procs = [(generate_proc, "GEN"), (battle_proc, "BATTLE"), (build_proc, "TEAM")]
@@ -392,6 +395,9 @@ def main():
                     os.killpg(p.pid, signal.SIGINT)
             except ProcessLookupError:
                 pass
+        for p in (generate_proc, battle_proc, build_proc):
+            if p is not None:
+                p.wait()
 
     print("Finished.")
 

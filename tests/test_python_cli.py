@@ -101,10 +101,14 @@ class TestNewBindings(unittest.TestCase):
         oak.update(b, d, 0, 0)
         budget = oak.search.parse_budget("4")
         ev = oak.search.parse_eval("fp", False)
-        out_rm = oak.search.run(b, d, budget, bandit, heap_node, ev, options=opts_empty, seed=5)
+        out_rm = oak.search.run(
+            b, d, budget, bandit, heap_node, ev, options=opts_empty, seed=5
+        )
         self.assertEqual(out_rm.iterations, 4)
         heap_node.reset()
-        out_mucb = oak.search.run(b, d, budget, mucb, heap_mucb, ev, options=opts_empty, seed=5)
+        out_mucb = oak.search.run(
+            b, d, budget, mucb, heap_mucb, ev, options=opts_empty, seed=5
+        )
         self.assertEqual(out_mucb.iterations, 4)
         heap_mucb.reset()
 
@@ -179,7 +183,9 @@ class TestCompressedFramesRoundTrip(unittest.TestCase):
         self.assertGreaterEqual(len(frames), 2)
         self.assertGreater(frames.n_bytes(), 384)
 
-        buf = oak.train.BattleFrameBuffer(16)  # intentionally tiny to exercise auto-resize
+        buf = oak.train.BattleFrameBuffer(
+            16
+        )  # intentionally tiny to exercise auto-resize
         buf.write(frames)
         self.assertEqual(buf.size, frames.n_bytes())
 

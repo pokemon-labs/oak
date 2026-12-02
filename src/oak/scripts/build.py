@@ -265,19 +265,14 @@ def main():
 
     optimizer = torch.optim.Adam(network.parameters(), lr=args.lr)
 
-    step_iterator = range(args.steps) if args.steps >= 0 else itertools.count()
+    step = 0
 
-    skipped_steps = 0
-
-    for s in step_iterator:
-
-        step = s - skipped_steps
+    while args.steps < 0 or step < args.steps:
 
         print(f"step: {step}")
 
         data_files, enough = oak.common_args.get_files(args, ".build.data")
         if not enough:
-            skipped_steps += 1
             continue
 
         optimizer.zero_grad()
@@ -333,6 +328,8 @@ def main():
         if ((step + 1) % args.checkpoint) == 0:
             with open(os.path.join(args.dir, f"{step + 1}.avg.build.net"), "wb") as f:
                 average_network.write_parameters(f)
+
+        step += 1
 
 
 if __name__ == "__main__":

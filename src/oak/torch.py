@@ -27,7 +27,10 @@ class EncodedBattleFrames:
         self.choice_indices = torch.from_numpy(frames.choice_indices)
 
     def permute_pokemon(self):
-        perms = torch.stack([torch.randperm(5) for _ in range(self.size)], dim=0)
+        device = self.pokemon.device
+        perms = torch.stack(
+            [torch.randperm(5, device=device) for _ in range(self.size)], dim=0
+        )
         perms_expanded_pokemon = perms[:, None, :, None].expand(
             -1, 2, -1, oak.train.pokemon_in_dim
         )
@@ -46,7 +49,7 @@ class EncodedBattleFrames:
         )
 
     def permute_sides(self, prob=0.5):
-        mask = torch.rand(self.size) < prob
+        mask = torch.rand(self.size, device=self.k.device) < prob
         self.k[mask] = self.k[mask].flip(dims=[1])
         self.empirical_policies[mask] = self.empirical_policies[mask].flip(dims=[1])
         self.nash_policies[mask] = self.nash_policies[mask].flip(dims=[1])
@@ -129,11 +132,12 @@ class Affine(nn.Module):
         self.activation = activation
 
     def read_parameters(self, f):
+        device = self.layer.weight.device
         dims = f.read(8)
         in_dim, out_dim = struct.unpack("<II", dims)
         self.in_dim = in_dim
         self.out_dim = out_dim
-        self.layer = torch.nn.Linear(self.in_dim, self.out_dim)
+        self.layer = torch.nn.Linear(self.in_dim, self.out_dim, device=device)
 
         self.layer.bias.data.copy_(
             torch.frombuffer(
@@ -176,7 +180,7 @@ class Affine(nn.Module):
         data = (
             self.layer.weight.detach().cpu().numpy().astype("f4").tobytes()
             + self.layer.bias.detach().cpu().numpy().astype("f4").tobytes()
-            + struct.pack("<?II", self.activation, self.in_dim, self.out_dim)
+            + struct.pack("<BII", self.activation, self.in_dim, self.out_dim)
         )
         return hash_bytes(data)
 
@@ -461,6 +465,18 @@ class BattleNetwork(torch.nn.Module):
         self.active_net.read_parameters(f)
         self.moves_net.read_parameters(f)
         self.main_net.read_parameters(f)
+        self.pokemon_hidden_dim = self.pokemon_net.fc0.out_dim
+        self.pokemon_out_dim = self.pokemon_net.fc1.out_dim
+        self.active_hidden_dim = self.active_net.fc0.out_dim
+        self.active_out_dim = self.active_net.fc1.out_dim
+        self.moves_hidden_dim = self.moves_net.fc0.out_dim
+        self.moves_out_dim = self.moves_net.fc1.out_dim
+        self.side_out_dim = self.active_out_dim + 6 * (
+            self.pokemon_out_dim + self.moves_out_dim
+        )
+        self.hidden_dim = self.main_net.fc0.out_dim
+        self.policy_hidden_dim = self.main_net.policy1_fc1.out_dim
+        self.value_hidden_dim = self.main_net.value_fc1.out_dim
 
     def write_parameters(self, f):
         f.write(struct.pack("<Q", self.activation - 1))
@@ -490,7 +506,7 @@ class BattleNetwork(torch.nn.Module):
 
         output.sides[:size, :, :, : self.active_out_dim] = output.active[:size]
         output.sides[:size, :, :, self.active_out_dim :] = torch.cat(
-            [output.pokemon, output.moves], dim=3
+            [output.pokemon[:size], output.moves[:size]], dim=3
         ).view(size, 2, 1, -1)
         battle = output.sides[:size].view(size, 2 * self.side_out_dim)
 
@@ -501,7 +517,7 @@ class BattleNetwork(torch.nn.Module):
                 output.logit[:size, 1, :-1],
             ) = self.main_net.forward(battle)
         else:
-            output.value = self.main_net.forward_value_only(battle)
+            output.value[:size] = self.main_net.forward_value_only(battle)
 
         output.policy_logit[:size, 0] = torch.gather(
             output.logit[:size, 0], 1, input.choice_indices[:size, 0]
@@ -513,6 +529,7 @@ class BattleNetwork(torch.nn.Module):
     def hash(self) -> int:
         h = self.pokemon_net.hash()
         h = combine_hash(h, self.active_net.hash())
+        h = combine_hash(h, self.moves_net.hash())
         h = combine_hash(h, self.main_net.hash())
         return h & 0xFFFFFFFFFFFFFFFF
 

@@ -128,6 +128,7 @@ def get_files(args: argparse.ArgumentParser, ext: str) -> [List[str], bool]:
         to_delete = data_files[args.delete_window :]
         for file in to_delete:
             os.remove(file)
+        data_files = data_files[: args.delete_window]
 
     if args.data_window > 0:
         data_files = data_files[: args.data_window]
