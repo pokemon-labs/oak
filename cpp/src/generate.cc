@@ -97,11 +97,12 @@ bool endless_battle_check(const auto &p1, const auto &p2) {
   };
   const auto cant_hit_ghosts = [](const auto &set) {
     return std::all_of(set.moves.begin(), set.moves.end(), [](const auto move) {
-      const auto type = PKMN::Data::move_data(move).type;
-      const auto bp = PKMN::Data::move_data(move).bp;
-
-      return (type == PKMN::Data::Type::Normal) ||
-             (type == PKMN::Data::Type::Fighting) || (bp == 0);
+      if (move == PKMN::Data::Move::None) {
+        return true;
+      }
+      const auto &data = PKMN::Data::move_data(move);
+      return (data.type == PKMN::Data::Type::Normal) ||
+             (data.type == PKMN::Data::Type::Fighting) || (data.bp == 0);
     });
   };
   // slow in theory but probably doesn't matter

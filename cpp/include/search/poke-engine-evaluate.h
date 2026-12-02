@@ -92,6 +92,9 @@ struct Eval : Params {
 
     for (int m = 0; m < 4; ++m) {
       auto moveid = pokemon.moves[m].id;
+      if (moveid == Data::Move::None) {
+        continue;
+      }
       const auto &move = Data::move_data(moveid);
       if (move.bp > 0 && Data::is_physical(move.type)) {
         multiplier += 1.0f;
