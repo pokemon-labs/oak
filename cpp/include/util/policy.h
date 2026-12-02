@@ -14,7 +14,6 @@ struct Options {
 
 enum class Mode : char {
   prior = 'p',
-  posterior = 'o',
   empirical = 'e',
   nash = 'n',
   uniform = 'u',

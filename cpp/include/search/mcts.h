@@ -500,26 +500,23 @@ template <SearchOptions Options = default_search> struct Search {
       if constexpr (is_matrix_ucb_) {
         const auto &entry =
             stats.matrix[outcome.first.index][outcome.second.index];
-        if (params.grow > 0 && entry.visits >= params.grow) {
+        if (entry.visits == params.grow) {
           debug_print("GROW " + std::to_string(depth) + "\n");
-          const auto i = outcome.first.index;
-          const auto j = outcome.second.index;
-          for (auto it = heap.children.lower_bound({i, j, {}});
-               it != heap.children.end() && std::get<0>(it->first) == i &&
-               std::get<1>(it->first) == j;
-               ++it) {
-            auto &both = it->second;
-            if (std::holds_alternative<Node<Bandit>>(both)) {
-              auto &node = std::get<Node<Bandit>>(both);
-              if (node.stats.is_init()) {
-                // node is not init iff state is terminal
-                MatrixUCBNode<Bandit> new_node{};
-                new_node.stats.init(node.stats.p1.k, node.stats.p2.k);
-                // TODO use bandit stats to warm start side policies
-                for (auto &[key_, value_] : node.children) {
-                  new_node.children[key_] = std::move(value_);
+          for (auto &[key, both] : heap.children) {
+            if (std::get<0>(key) == outcome.first.index &&
+                std::get<1>(key) == outcome.second.index) {
+              if (std::holds_alternative<Node<Bandit>>(both)) {
+                auto &node = std::get<Node<Bandit>>(both);
+                if (node.stats.is_init()) {
+                  // node is not init iff state is terminal
+                  MatrixUCBNode<Bandit> new_node{};
+                  new_node.stats.init(node.stats.p1.k, node.stats.p2.k);
+                  // TODO use bandit stats to warm start side policies
+                  for (auto &[key_, value_] : node.children) {
+                    new_node.children[key_] = std::move(value_);
+                  }
+                  both = std::move(new_node);
                 }
-                both = std::move(new_node);
               }
             }
           }

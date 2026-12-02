@@ -231,6 +231,23 @@ struct ActivePokemon {
   }
 };
 
+static_assert(ActivePokemon::Stats::ratio_key(100, 100) == 6);
+static_assert(ActivePokemon::Stats::ratio_key(100, 150) == 7);
+static_assert(ActivePokemon::Stats::ratio_key(100, 200) == 8);
+static_assert(ActivePokemon::Stats::ratio_key(100, 250) == 9);
+static_assert(ActivePokemon::Stats::ratio_key(100, 300) == 10);
+static_assert(ActivePokemon::Stats::ratio_key(100, 350) == 11);
+static_assert(ActivePokemon::Stats::ratio_key(100, 400) == 12);
+static_assert(ActivePokemon::Stats::ratio_key(100, 500) == 12);
+static_assert(ActivePokemon::Stats::ratio_key(150, 100) == 5);
+static_assert(ActivePokemon::Stats::ratio_key(200, 100) == 4);
+static_assert(ActivePokemon::Stats::ratio_key(250, 100) == 3);
+static_assert(ActivePokemon::Stats::ratio_key(300, 100) == 2);
+static_assert(ActivePokemon::Stats::ratio_key(350, 100) == 1);
+static_assert(ActivePokemon::Stats::ratio_key(400, 100) == 0);
+static_assert(ActivePokemon::Stats::ratio_key(0, 100) == 6);
+static_assert(ActivePokemon::Stats::ratio_key(100, 0) == 6);
+
 struct Side {
 
   struct State {
