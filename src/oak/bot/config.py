@@ -86,6 +86,7 @@ class _Config:
     user_to_challenge: str | None
     room_name: str | None
     results_file: str | None
+    timer_after: float | None
     log_level: str
     seed: int | None
 
@@ -241,6 +242,13 @@ class _Config:
             default=None,
             help="Append one JSON line per finished battle (with team, opponent, outcome)",
         )
+        parser.add_argument(
+            "--timer-after",
+            type=float,
+            default=None,
+            metavar="SECONDS",
+            help="Send /timer on if the opponent hasn't moved within this many seconds after our choice (0 = immediately; unset = never)",
+        )
         parser.add_argument("--log-level", default="DEBUG", help="Python logging level")
         parser.add_argument("--seed", type=int, default=None, help="The bot's RNG seed")
 
@@ -304,6 +312,9 @@ class _Config:
         self.results_file = (
             os.path.expanduser(args.results_file) if args.results_file else None
         )
+        if args.timer_after is not None:
+            assert args.timer_after >= 0, "--timer-after must be >= 0"
+        self.timer_after = args.timer_after
         self.log_level = args.log_level
         self.seed = args.seed
         if self.bot_mode == BotModes.challenge_user:

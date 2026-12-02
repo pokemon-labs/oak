@@ -397,6 +397,8 @@ class Battle:
         self.broken = False
         self.sent: int | None = None  # the option sent, not yet told to the bookkeeping
         self.decisions = 0
+        self.timer_on = False
+        self.last_progressed = False
 
     def fail(self, where: str, e: Exception) -> None:
         if not self.broken:
@@ -423,8 +425,13 @@ class Battle:
                 logger.warning(f"{self.tag}: {line}")
             elif line.startswith("|"):
                 tag = line.split("|", 2)[1]
-                if tag in self._PROGRESS_TAGS or tag.startswith("-"):
+                if tag == "inactive":
+                    self.timer_on = True
+                elif tag == "inactiveoff":
+                    self.timer_on = False
+                elif tag in self._PROGRESS_TAGS or tag.startswith("-"):
                     progressed = True
+        self.last_progressed = progressed or error or request is not None
         if self.sent is not None and not self.broken:
             if error:
                 self.sent = None
@@ -487,6 +494,16 @@ class Battle:
         return i
 
 
+def _is_wait_request(request: str) -> bool:
+    if not request:
+        return False
+    try:
+        req = json.loads(request)
+    except ValueError:
+        return False
+    return isinstance(req, dict) and bool(req.get("wait"))
+
+
 async def _run_battle(
     client: PSWebsocketClient,
     pool: oak.showdown.Pool,
@@ -502,8 +519,45 @@ async def _run_battle(
     battle = Battle(tag, opponent, pool, rng, team_lookup)
     logger.info(f"{tag}: against {opponent}")
 
+    timer_task: asyncio.Task | None = None
+
+    def _cancel_timer() -> None:
+        nonlocal timer_task
+        if timer_task is not None:
+            timer_task.cancel()
+            timer_task = None
+
+    async def _send_timer_on() -> None:
+        if battle.timer_on:
+            return
+        logger.info(f"{tag}: turning on battle timer")
+        try:
+            await client.send_message(tag, ["/timer on"])
+        except (OSError, websockets.ConnectionClosed):
+            pass
+
+    async def _arm_timer() -> None:
+        nonlocal timer_task
+        _cancel_timer()
+        delay = Config.timer_after
+        if delay is None or battle.timer_on:
+            return
+        if delay == 0:
+            await _send_timer_on()
+            return
+
+        async def _wait_and_turn_on() -> None:
+            try:
+                await asyncio.sleep(delay)
+                await _send_timer_on()
+            except asyncio.CancelledError:
+                pass
+
+        timer_task = asyncio.create_task(_wait_and_turn_on())
+
     async def _rejoin(e: Exception) -> None:
         nonlocal battle
+        _cancel_timer()
         while True:
             logger.warning(f"{tag}: connection lost: {e!r}, rejoining")
             await client.reconnect()
@@ -524,31 +578,40 @@ async def _run_battle(
                 except (OSError, websockets.ConnectionClosed) as e:
                     await _rejoin(e)
 
-    while True:
-        if msg.split("\n", 1)[0].strip() != f">{tag}":
+    try:
+        while True:
+            if msg.split("\n", 1)[0].strip() != f">{tag}":
+                msg = await recv()
+                continue
+            winner = _battle_finished(tag, msg)
+            if winner is not False:
+                logger.info(f"{tag}: winner {winner} after {battle.decisions} decisions")
+                if Config.bot_mode != BotModes.arena:
+                    # the arena has no /leave; its battles are all public
+                    try:
+                        await client.leave_battle(tag)
+                    except (OSError, websockets.ConnectionClosed):
+                        pass
+                return winner, battle
+            request = battle.message(msg)
+            if battle.last_progressed or battle.timer_on:
+                _cancel_timer()
+            if request is not None:
+                command = await battle.answer(request)
+                if command is not None:
+                    try:
+                        await client.send_message(tag, [command])
+                    except (OSError, websockets.ConnectionClosed) as e:
+                        if not rejoin:
+                            raise
+                        await _rejoin(e)
+                    else:
+                        await _arm_timer()
+                elif _is_wait_request(request):
+                    await _arm_timer()
             msg = await recv()
-            continue
-        winner = _battle_finished(tag, msg)
-        if winner is not False:
-            logger.info(f"{tag}: winner {winner} after {battle.decisions} decisions")
-            if Config.bot_mode != BotModes.arena:
-                # the arena has no /leave; its battles are all public
-                try:
-                    await client.leave_battle(tag)
-                except (OSError, websockets.ConnectionClosed):
-                    pass
-            return winner, battle
-        request = battle.message(msg)
-        if request is not None:
-            command = await battle.answer(request)
-            if command is not None:
-                try:
-                    await client.send_message(tag, [command])
-                except (OSError, websockets.ConnectionClosed) as e:
-                    if not rejoin:
-                        raise
-                    await _rejoin(e)
-        msg = await recv()
+    finally:
+        _cancel_timer()
 
 
 def _record_result(
