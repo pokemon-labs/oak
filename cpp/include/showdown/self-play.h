@@ -65,8 +65,15 @@ struct SelfPlay {
   const PKMN::Battle &state() const { return PKMN::view(battle); }
   uint16_t turn() const { return state().turn; }
 
+  struct NoHook {
+    void before_advance() const noexcept {}
+    void on_raw(std::span<const uint8_t>) const noexcept {}
+    void on_view(uint8_t, std::span<const uint8_t>) const noexcept {}
+  };
+
   // Starts `b`: the leads come in and the first requests go out.
-  void reset(const pkmn_gen1_battle &b) {
+  template <class Hook = NoHook>
+  void reset_with(const pkmn_gen1_battle &b, Hook &&hook = {}) {
     battle = b;
     view[0] = View{0};
     view[1] = View{1};
@@ -88,8 +95,10 @@ struct SelfPlay {
     // on fresh ones.
     chance_ = {};
     first_ = true;
-    advance(0, 0);
+    advance_with(0, 0, hook);
   }
+
+  void reset(const pkmn_gen1_battle &b) { reset_with(b, NoHook{}); }
 
   // Starts from world `b` mid-game (a determinized sample's), each player's
   // request of kind `kinds[p]`, with the players' Bookkeeping `bks` (with
@@ -126,7 +135,8 @@ struct SelfPlay {
   }
 
   // Showdown's side.choose: `c` must be one of option[p].
-  Chosen choose(uint8_t p, pkmn_choice c) {
+  template <class Hook = NoHook>
+  Chosen choose_with(uint8_t p, pkmn_choice c, Hook &&hook = {}) {
     assert(needs_choice(p));
     if (track) {
       bk[p].chose(bk[p].selected(request[p], c));
@@ -141,12 +151,18 @@ struct SelfPlay {
     if (!chosen[q]) {
       return Held;
     }
-    advance(pending[0], pending[1]);
+    hook.before_advance();
+    advance_with(pending[0], pending[1], hook);
     return over() ? Ended : Advanced;
   }
 
-private:
-  void advance(pkmn_choice c1, pkmn_choice c2) {
+  Chosen choose(uint8_t p, pkmn_choice c) {
+    return choose_with(p, c, NoHook{});
+  }
+
+protected:
+  template <class Hook>
+  void advance_with(pkmn_choice c1, pkmn_choice c2, Hook &&hook) {
     pkmn_gen1_log_options log{buffer.data(), buffer.size()};
     pkmn_gen1_battle_options_set(&options, &log, first_ ? &chance_ : nullptr,
                                  nullptr);
@@ -159,6 +175,7 @@ private:
     while (buffer[used] != 0) {
       used += 1 + message_size(ArgType(buffer[used]), &buffer[used + 1]);
     }
+    hook.on_raw({buffer.data(), used});
     for (uint8_t p = 0; p < 2; p++) {
       std::vector<uint8_t> &copy = viewed[p];
       copy.assign(buffer.begin(), buffer.begin() + std::ptrdiff_t(used + 1));
@@ -166,6 +183,7 @@ private:
       const size_t n = view[p].apply(copy);
       copy.resize(n);
       copy.push_back(0);
+      hook.on_view(p, {copy.data(), n});
       if (track) {
         std::vector<Obs> obs = split({copy.data(), n});
         bk[p].update(obs, history[p]);

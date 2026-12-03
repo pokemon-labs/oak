@@ -1,7 +1,7 @@
 #pragma once
 
 #include <libpkmn/pkmn.h>
-#include <search/mcts.h>
+#include <search/mcts/mcts.h>
 #include <util/strings.h>
 
 namespace RuntimePolicy {

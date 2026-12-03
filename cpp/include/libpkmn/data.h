@@ -147,7 +147,15 @@ struct alignas(1) Volatiles {
     bits |= (static_cast<uint64_t>(val) & 0xFFFF) << 24;
   }
   constexpr uint8_t substitute_hp() const { return (bits >> 40) & 0xFF; }
+  constexpr void set_substitute_hp(uint8_t val) {
+    bits &= ~(uint64_t{0xFF} << 40);
+    bits |= static_cast<uint64_t>(val) << 40;
+  }
   constexpr uint8_t transform_species() const { return (bits >> 48) & 0xF; }
+  constexpr void set_transform_species(uint8_t val) {
+    bits &= ~(uint64_t{0xF} << 48);
+    bits |= (static_cast<uint64_t>(val) & 0xF) << 48;
+  }
   constexpr uint8_t disable_left() const { return (bits >> 52) & 0xF; }
   constexpr void set_disable_left(uint8_t val) {
     bits &= ~(uint64_t{0xF} << 52);

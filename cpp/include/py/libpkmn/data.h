@@ -147,21 +147,11 @@ struct VolatilesProxy {
   uint8_t get_disable_move() const { return p->disable_move(); }
   uint8_t get_toxic_counter() const { return p->toxic_counter(); }
 
-  void set_state(uint16_t v) {
-    p->bits = bf_set<16>(p->bits, 24, static_cast<uint64_t>(v));
-  }
-  void set_substitute_hp(uint8_t v) {
-    p->bits = bf_set<8>(p->bits, 40, static_cast<uint64_t>(v));
-  }
-  void set_transform_species(uint8_t v) {
-    p->bits = bf_set<4>(p->bits, 48, static_cast<uint64_t>(v));
-  }
-  void set_disable_move(uint8_t v) {
-    p->bits = bf_set<3>(p->bits, 56, static_cast<uint64_t>(v));
-  }
-  void set_toxic_counter(uint8_t v) {
-    p->bits = bf_set<5>(p->bits, 59, static_cast<uint64_t>(v));
-  }
+  void set_state(uint16_t v) { p->set_state(v); }
+  void set_substitute_hp(uint8_t v) { p->set_substitute_hp(v); }
+  void set_transform_species(uint8_t v) { p->set_transform_species(v); }
+  void set_disable_move(uint8_t v) { p->set_disable_move(v); }
+  void set_toxic_counter(uint8_t v) { p->set_toxic_counter(v); }
 
   uint64_t get_bits() const { return p->bits; }
   void set_bits(uint64_t v) { p->bits = v; }

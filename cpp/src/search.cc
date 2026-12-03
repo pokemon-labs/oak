@@ -1,6 +1,6 @@
 #include <util/search.h>
 
-#include <search/mcts.h>
+#include <search/mcts/mcts.h>
 #include <util/file-lock.h>
 #include <util/strings.h>
 

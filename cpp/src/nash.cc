@@ -1,4 +1,4 @@
-#include <search/nash.h>
+#include <search/mcts/nash.h>
 
 #include <lrsnash/solve.hpp>
 

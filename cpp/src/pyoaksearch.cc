@@ -4,7 +4,7 @@
 #include <py/battle/frames.h>
 #include <py/battle/output-buffer.h>
 #include <py/libpkmn/data.h>
-#include <search/data.h>
+#include <search/mcts/data.h>
 #include <util/cache-pool.h>
 #include <util/policy.h>
 #include <util/search.h>

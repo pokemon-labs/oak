@@ -8,7 +8,7 @@
 #include <libpkmn/init.h>
 #include <libpkmn/layout.h>
 #include <libpkmn/strings.h>
-#include <search/data.h>
+#include <search/mcts/data.h>
 #include <teams/ou-sample-teams.h>
 #include <util/load-teams.h>
 #include <util/parse.h>

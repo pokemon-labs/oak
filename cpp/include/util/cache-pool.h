@@ -1,7 +1,7 @@
 #pragma once
 
 #include <libpkmn/data.h>
-#include <search/data.h>
+#include <search/mcts/data.h>
 
 #include <map>
 #include <memory>

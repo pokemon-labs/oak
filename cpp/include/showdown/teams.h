@@ -300,11 +300,7 @@ inline Team random_team(std::mt19937_64 &rng) {
 // A battle of two teams, libpkmn's seed `seed`.
 inline pkmn_gen1_battle init_battle(uint64_t seed, const Team &t1,
                                     const Team &t2) {
-  PKMN::Battle b{};
-  b.sides[0] = PKMN::Init::init_side(t1);
-  b.sides[1] = PKMN::Init::init_side(t2);
-  b.rng = seed;
-  return std::bit_cast<pkmn_gen1_battle>(b);
+  return PKMN::battle(t1, t2, seed);
 }
 
 } // namespace Showdown

@@ -1,14 +1,14 @@
 #pragma once
 
-#include <nn/battle/network.h>
-#include <search/bandit/exp3.h>
-#include <search/bandit/pexp3.h>
-#include <search/bandit/pucb.h>
-#include <search/bandit/regret-matching.h>
-#include <search/bandit/ucb.h>
-#include <search/bandit/ucb1.h>
-#include <search/data.h>
-#include <search/mcts.h>
+#include <nn/ffn/network.h>
+#include <search/mcts/bandit/exp3.h>
+#include <search/mcts/bandit/pexp3.h>
+#include <search/mcts/bandit/pucb.h>
+#include <search/mcts/bandit/regret-matching.h>
+#include <search/mcts/bandit/ucb.h>
+#include <search/mcts/bandit/ucb1.h>
+#include <search/mcts/data.h>
+#include <search/mcts/mcts.h>
 #include <util/random.h>
 
 #include <memory>

@@ -3,14 +3,14 @@
 #include <encode/build/compressed-trajectory.h>
 #include <libpkmn/log.h>
 #include <libpkmn/pkmn.h>
-#include <nn/battle/network.h>
 #include <nn/default-hyperparameters.h>
+#include <nn/ffn/network.h>
 #include <py/battle/encoded-frames.h>
 #include <py/battle/frames.h>
 #include <py/battle/output-buffer.h>
 #include <py/build/trajectories.h>
 #include <py/libpkmn/data.h>
-#include <search/mcts.h>
+#include <search/mcts/mcts.h>
 #include <train/battle/compressed-frames.h>
 #include <util/battle-frame-buffer.h>
 

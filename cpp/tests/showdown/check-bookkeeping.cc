@@ -118,7 +118,7 @@ keys(uint8_t foe, const PKMN::Battle &own, const bool psy_sub[2]) {
   PKMN::Durations d{};
   for (uint8_t i = 0; i < 2; i++) {
     PKMN::Volatiles &v = b.sides[i].active.volatiles;
-    bk::set_substitute_hp(v, psy_sub[i] ? 255 : 20);
+    v.set_substitute_hp(psy_sub[i] ? 255 : 20);
     v.set_state(50);
     v.set_binding(true);
     d.get(i).set_binding(1);

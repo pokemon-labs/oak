@@ -170,19 +170,6 @@ inline bool drain(Move m) {
   return e == D::Effect::DrainHP || e == D::Effect::DreamEater;
 }
 
-// Volatiles' fields with no setter in oak's header.
-inline void set_substitute_hp(PKMN::Volatiles &v, uint8_t x) {
-  v.bits = (v.bits & ~(uint64_t{0xFF} << 40)) | (uint64_t{x} << 40);
-}
-inline void set_transform_species(PKMN::Volatiles &v, uint8_t x) {
-  v.bits = (v.bits & ~(uint64_t{0xF} << 48)) | (uint64_t(x & 0xF) << 48);
-}
-
-inline uint16_t boosted(uint16_t stat, int8_t b) {
-  const auto &r = D::boosts[b + 6];
-  return uint16_t(stat * r[0] / r[1]);
-}
-
 // Mechanics.status_modify
 inline void status_modify(uint8_t status, PKMN::Stats &stats) {
   if (status == PAR) {
@@ -1045,7 +1032,7 @@ private:
       const auto up = [&](int8_t cur, auto set, uint16_t from, uint16_t &to) {
         const int8_t b = int8_t(std::min(6, cur + amount));
         set(b);
-        to = std::min<uint16_t>(999, bk::boosted(from, b));
+        to = PKMN::Init::boost(from, b);
       };
       switch (reason) {
       case bk::BoostRage:
@@ -1101,7 +1088,7 @@ private:
     const auto down = [&](int8_t cur, auto set, uint16_t from, uint16_t &to) {
       const int8_t b = int8_t(std::max(-6, cur - by));
       set(b);
-      to = std::max<uint16_t>(1, bk::boosted(from, b));
+      to = PKMN::Init::boost(from, b);
     };
     switch (reason) {
     case bk::BoostAtk:
@@ -1241,8 +1228,7 @@ private:
       // (Psywave's damage is never shown: 1, keeping the HP an upper bound)
       const uint16_t x = sub_damage(opp);
       const uint8_t hp = v.substitute_hp();
-      bk::set_substitute_hp(
-          v, uint8_t(hp - std::min<uint16_t>(hp ? hp - 1 : 0, x)));
+      v.set_substitute_hp(uint8_t(hp - std::min<uint16_t>(hp ? hp - 1 : 0, x)));
       if (bk::drain(side(opp).last_used_move))
         battle.last_damage = std::max<uint16_t>(1, battle.last_damage / 2);
       break;
@@ -1272,7 +1258,7 @@ private:
     switch (o.u8(1)) {
     case bk::StartSubstitute:
       v.set_substitute(true);
-      bk::set_substitute_hp(v, uint8_t(sd.stored().stats.hp / 4 + 1));
+      v.set_substitute_hp(uint8_t(sd.stored().stats.hp / 4 + 1));
       break;
     case bk::StartReflect:
       v.set_reflect(true);
@@ -1357,7 +1343,7 @@ private:
     case bk::EndSubstitute:
       sub_damage(opp);
       v.set_substitute(false);
-      bk::set_substitute_hp(v, 0);
+      v.set_substitute_hp(0);
       break;
     case bk::EndDisable:
     case bk::EndDisableSilent:
@@ -1413,7 +1399,7 @@ private:
     const uint8_t t = b.volatiles.transform()
                           ? b.volatiles.transform_species()
                           : uint8_t((opp << 3) | side(opp).order[0]);
-    bk::set_transform_species(v, t);
+    v.set_transform_species(t);
     a.stats.atk = b.stats.atk;
     a.stats.def = b.stats.def;
     a.stats.spe = b.stats.spe;

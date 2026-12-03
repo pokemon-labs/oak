@@ -1,0 +1,187 @@
+# pkmn.ai native darwin/arm64 bundle workflow: builds pyoakenv + pyoaknet
+# (with Metal GPU kernels) on Apple silicon, verifies GPU vs CPU forward,
+# plays sandboxed test games under pkmn/ai's sandbox.sb, and with a `version`
+# (manual runs only) publishes the GitHub release + private HF copy.
+name: oak arena bundle (macOS)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "cpp/CMakeLists.txt"
+      - "cpp/include/showdown/**"
+      - "cpp/include/determinize/**"
+      - "cpp/include/encode/tokens/**"
+      - "cpp/include/nn/causal/**"
+      - "cpp/include/search/mmd/**"
+      - "cpp/include/train/selfplay/**"
+      - "cpp/src/pyoakenv.cc"
+      - "cpp/src/pyoaknet.cc"
+      - "src/oak/__init__.py"
+      - "src/oak/env.py"
+      - "src/oak/arena/**"
+      - "src/oak/nn/causal/**"
+      - "src/oak/search/mmd/**"
+      - "tests/mmd/arena.cjs"
+      - "tests/mmd/check_net_gpu.py"
+      - ".github/workflows/oak-arena.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "upload as this version (^[A-Za-z0-9][A-Za-z0-9._-]{0,11}$); empty: build and test only"
+        default: ""
+      games:
+        description: "test games against a random player"
+        default: "2"
+
+permissions:
+  contents: write  # the release
+
+env:
+  HF_REPO: opencover/ataraxos-runs
+  CKPT: runs/rby4/ckpt1750.pt
+  PKMN_AI_COMMIT: 2e3d4fa  # pkmn/ai's sandbox.sb
+  PYTHON: "3.12"
+  NUMPY: "2.3.5"
+
+jobs:
+  bundle:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Submodules
+        run: git submodule update --init --depth 1
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - uses: astral-sh/setup-uv@v6
+      - name: libomp, zstd
+        run: brew install libomp zstd && echo "OMP_DIR=$(brew --prefix libomp)" >> "$GITHUB_ENV"
+
+      - name: libpkmn (client, ReleaseFast)
+        working-directory: cpp/extern/engine
+        run: |
+          zig build -Dshowdown -Dpic -Doption=ebc=false -Doption=miss=false -Doption=advance=false \
+            -Doption=key=true -Dchance -Dcalc -Dlog -Doptimize=ReleaseFast \
+            --prefix-include-dir ../../../include --prefix-lib-dir ../../../libpkmn/ReleaseFast/client
+          ls ../../libpkmn/ReleaseFast/client
+
+      - name: Standalone Python with numpy
+        run: |
+          uv python install "$PYTHON"
+          base=$(cd "$(dirname "$(uv python find "$PYTHON")")/.." && pwd -P)
+          mkdir -p dist && cp -R "$base" dist/python
+          test ! -L dist/python && test -x dist/python/bin/python3
+          uv pip install --python dist/python/bin/python3 --break-system-packages "numpy==$NUMPY"
+          dist/python/bin/python3 -c "import numpy, sys; print(sys.version, numpy.__version__)"
+
+      - name: Extensions (pyoakenv, pyoaknet)
+        run: |
+          mkdir -p src/oak/_native/Release
+          cmake -S cpp -B cpp/build/Release -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$PWD/src/oak/_native/Release" \
+            -DPython_EXECUTABLE="$PWD/dist/python/bin/python3" \
+            -DOpenMP_ROOT="$OMP_DIR"
+          cmake --build cpp/build/Release --target pyoakenv pyoaknet -j 3
+          ls -la src/oak/_native/Release/
+
+      - name: Metal kernels compile (offline, the same source the extension compiles at load)
+        run: |
+          if ! xcrun -sdk macosx -f metal > /dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain > /dev/null 2>&1 || true
+          fi
+          if xcrun -sdk macosx -f metal > /dev/null 2>&1; then
+            xcrun -sdk macosx metal -Werror -c cpp/include/nn/causal/net-metal.metal -o "$RUNNER_TEMP/net_metal.air"
+          else
+            echo "::warning::no offline Metal compiler; the kernels are checked when the extension loads them"
+          fi
+
+      - name: Weights (private checkpoint -> net.bin)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uvx --from huggingface_hub hf download "$HF_REPO" "$CKPT" --local-dir "$RUNNER_TEMP/ckpt" > /dev/null
+          OAK_MINIMAL=1 PYTHONPATH="$PWD/src" dist/python/bin/python3 -m oak.nn.causal.export \
+            "$RUNNER_TEMP/ckpt/$CKPT" dist/net.bin
+          rm -rf "$RUNNER_TEMP/ckpt"
+
+      - name: GPU forward vs the CPU's (skipped without a Metal device)
+        run: |
+          set +e
+          OAK_MINIMAL=1 PYTHONPATH="$PWD/src" dist/python/bin/python3 tests/mmd/check_net_gpu.py \
+            dist/net.bin --threads 3
+          rc=$?
+          set -e
+          if [ $rc -eq 2 ]; then echo "::warning::no Metal device on this runner: the GPU path is unchecked"; exit 0; fi
+          exit $rc
+
+      - name: Bundle
+        run: src/oak/arena/bundle.sh dist src/oak/arena/oak1500.txt
+
+      - name: Metal under the arena's sandbox (diagnostic; what it denies)
+        continue-on-error: true
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/pkmn/ai/$PKMN_AI_COMMIT/arena/config/sandbox.sb" -o "$RUNNER_TEMP/sandbox.sb"
+          printf '\n;; CI only (GitHub macOS VM): the paravirtual GPU, the VM'"'"'s stand-in for the AGX classes above\n(allow iokit-open (iokit-user-client-class "AppleParavirtDeviceUserClient"))\n' >> "$RUNNER_TEMP/sandbox.sb"
+          echo "sandbox.sb: pkmn/ai $PKMN_AI_COMMIT plus:"; tail -n 2 "$RUNNER_TEMP/sandbox.sb"
+          system_profiler SPDisplaysDataType | grep -E "Chipset|Metal|Vendor" || true
+          sbx="$RUNNER_TEMP/sbx" && mkdir -p "$sbx"
+          probe="from oak.nn.causal import _net as m; n = m.Net('$PWD/dist/net.bin'); print(n.set_gpu(True) or 'on')"
+          start=$(date "+%Y-%m-%d %H:%M:%S")
+          ws="$PWD" && cd "$sbx"
+          echo "== outside: $(env -i OAK_MINIMAL=1 HOME="$sbx" TMPDIR="$sbx" PYTHONPATH="$ws/dist/app" "$ws/dist/python/bin/python3" -c "$probe" 2>&1)"
+          echo "== sandboxed: $(env -i OAK_MINIMAL=1 HOME="$sbx" TMPDIR="$sbx" PYTHONPATH="$ws/dist/app" /usr/bin/sandbox-exec -f "$RUNNER_TEMP/sandbox.sb" \
+            -D AGENT_RO_DIR="$ws/dist" -D AGENT_SCRATCH_DIR="$sbx" "$ws/dist/python/bin/python3" -c "$probe" 2>&1)"
+          sleep 3
+          log show --start "$start" --style compact --predicate 'eventMessage CONTAINS[c] "deny"' 2>/dev/null \
+            | grep -i "deny" | grep -v "log run" | sed -E 's/^[^ ]+ [^ ]+ +[A-Za-z]+ +[^ ]+ //; s/\([0-9]+\)/(N)/g' \
+            | sort | uniq -c | sort -rn | head -60 || true
+
+      - name: Play the arena's way
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sim" && (cd "$RUNNER_TEMP/sim" && npm init -y > /dev/null && npm i @pkmn/sim@0.11.0 > /dev/null)
+          curl -fsSL "https://raw.githubusercontent.com/pkmn/ai/$PKMN_AI_COMMIT/arena/config/sandbox.sb" -o "$RUNNER_TEMP/sandbox.sb"
+          printf '\n;; CI only (GitHub macOS VM): the paravirtual GPU, the VM'"'"'s stand-in for the AGX classes above\n(allow iokit-open (iokit-user-client-class "AppleParavirtDeviceUserClient"))\n' >> "$RUNNER_TEMP/sandbox.sb"
+          echo "sandbox.sb: pkmn/ai $PKMN_AI_COMMIT plus:"; tail -n 2 "$RUNNER_TEMP/sandbox.sb"
+          chmod -R a-w dist
+          scratch="$RUNNER_TEMP/scratch"
+          cat > "$RUNNER_TEMP/agent.sh" <<EOF
+          #!/bin/bash
+          rm -rf "$scratch" && mkdir -p "$scratch" && cd "$scratch"
+          exec env -i HOME="$scratch" TMPDIR="$scratch" XDG_CACHE_HOME="$scratch" PATH=/opt/homebrew/bin:/usr/bin:/bin \
+            LANG=C.UTF-8 PYTHONHASHSEED=0 OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 ARENA_MEMORY_LIMIT_MB=14336 \
+            /usr/bin/sandbox-exec -f "$RUNNER_TEMP/sandbox.sb" -D AGENT_RO_DIR="$PWD/dist" -D AGENT_SCRATCH_DIR="$scratch" \
+            "$PWD/dist/run"
+          EOF
+          chmod +x "$RUNNER_TEMP/agent.sh"
+          cd "$RUNNER_TEMP"
+          NODE_PATH="$RUNNER_TEMP/sim/node_modules" node "$GITHUB_WORKSPACE/tests/mmd/arena.cjs" \
+            "${{ github.event.inputs.games || '2' }}" "$GITHUB_RUN_NUMBER" \
+            "$GITHUB_WORKSPACE/src/oak/arena/oak1500.txt" "$RUNNER_TEMP/agent.sh" random | tee games.txt
+          for f in arena-*-p1.err; do echo "== $f"; tail -c 4096 "$f"; done
+          echo "== the net's device and search times"; grep -h -E "gpu (on|off)|loaded in|search split" arena-*-p1.err | head -60 || true
+          ! grep -E 'forfeit|exit [1-9]|invalid [1-9]' games.txt
+          ! grep -l 'client failed' arena-*-p1.err
+
+      - name: Release (GitHub, public) and a copy to the private HF repo
+        if: github.event.inputs.version != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,11}$ ]] || { echo "bad version"; exit 1; }
+          out="$RUNNER_TEMP/ataraxos-$VERSION.tar.zst"
+          tar -C dist -cf - . | zstd -19 -T0 -o "$out"
+          ls -l "$out"
+          echo "sha256: $(shasum -a 256 "$out" | cut -d' ' -f1)"
+          gh release create "ataraxos-$VERSION" "$out" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "ataraxos arena $VERSION" \
+            --notes "pkmn.ai gen1ou bundle: rby4 ckpt1750 EMA, joint per_type 3x3, 4 rounds, budget 1024, depth 4, the net on the GPU (--gpu, CPU fallback)."
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/ataraxos-$VERSION" \
+            --jq '.assets[] | "asset: \(.name) \(.size) bytes \(.browser_download_url) api \(.url)"'
+          uvx --from huggingface_hub hf upload "$HF_REPO" "$out" "arena/bundles/ataraxos-$VERSION.tar.zst" > /dev/null
+          echo "copied to $HF_REPO arena/bundles/ataraxos-$VERSION.tar.zst"

@@ -1,13 +1,18 @@
 clang-format -i \
     cpp/src/*.cc \
     cpp/include/libpkmn/*.h cpp/include/libpkmn/data/*.h \
-    cpp/include/search/*.h cpp/include/search/bandit/*.h cpp/include/search/util/*.h \
-    cpp/include/train/battle/*.h cpp/include/train/build/*.h \
+    cpp/include/search/mcts/*.h cpp/include/search/mcts/bandit/*.h cpp/include/search/mcts/util/*.h \
+    cpp/include/search/mmd/*.h \
+    cpp/include/train/battle/*.h cpp/include/train/build/*.h cpp/include/train/selfplay/*.h \
     cpp/include/py/battle/*.h cpp/include/py/build/*.h cpp/include/py/libpkmn/*.h \
-    cpp/include/nn/*.h cpp/include/nn/battle/*.h cpp/include/nn/build/*.h cpp/include/nn/battle/quantized/*.h \
-    cpp/include/encode/battle/*.h cpp/include/encode/build/*.h \
+    cpp/include/nn/*.h cpp/include/nn/ffn/*.h cpp/include/nn/build/*.h cpp/include/nn/ffn/quantized/*.h \
+    cpp/include/nn/causal/*.h \
+    cpp/include/encode/battle/*.h cpp/include/encode/build/*.h cpp/include/encode/tokens/*.h \
     cpp/include/format/*.h cpp/include/format/cart/*.h cpp/include/format/ou/*.h cpp/include/format/random-battles/*.h \
     cpp/include/teams/*.h \
-    cpp/include/showdown/*.h cpp/include/determinize/*.h cpp/tests/showdown/*.cc \
+    cpp/include/showdown/*.h cpp/include/determinize/*.h cpp/tests/showdown/*.cc cpp/tests/mmd/*.cc \
     cpp/include/util/*.h;
-black src/oak/*.py src/oak/scripts/*.py src/oak/bot/*.py dev/*.py tests/*.py setup.py
+black src/oak/*.py src/oak/search/*.py src/oak/search/mmd/*.py \
+    src/oak/nn/*.py src/oak/nn/causal/*.py \
+    src/oak/rl/*.py src/oak/distill/*.py src/oak/eval/*.py src/oak/arena/*.py \
+    src/oak/scripts/*.py src/oak/bot/*.py dev/*.py tests/*.py tests/mmd/*.py setup.py

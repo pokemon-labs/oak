@@ -1,6 +1,6 @@
 #pragma once
 
-#include <search/mcts.h>
+#include <search/mcts/mcts.h>
 
 #include <chrono>
 #include <iomanip>

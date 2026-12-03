@@ -21,3 +21,4 @@ bot = ["websockets>=13", "requests"]
 benchmark = "oak.scripts.cli:benchmark"
 oak-search-test =  "oak.scripts.cli:oak_search_test"
 oak-bot = "oak.bot.__main__:run"
+oak-bot-mmd = "oak.bot.mmd:main"

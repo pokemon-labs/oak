@@ -52,7 +52,7 @@
 #include <libpkmn/data.h>
 #include <libpkmn/init.h>
 #include <libpkmn/pkmn.h>
-#include <search/durations.h>
+#include <search/mcts/durations.h>
 
 #include <showdown/bookkeeping.h>
 #include <showdown/obs.h>
@@ -374,6 +374,7 @@ struct World {
 // foe's request after it (none when the foe waits or the battle is over).
 struct NoVisit {
   void update(std::span<const uint8_t>) {}
+  void update(std::span<const Obs>) {}
   void request(const RequestData &) {}
 };
 
@@ -484,21 +485,32 @@ public:
     std::array<std::array<uint16_t, 7>, 2> est{};
     Seen seen(us);
 
+    constexpr bool obs_visitor =
+        visiting && requires(Visit &v, std::span<const Obs> s) { v.update(s); };
     std::vector<uint8_t> bytes;
+    std::vector<Obs> rewritten;
     for (size_t t = 0; t < updates.size(); t++) {
-      bytes.clear();
+      if constexpr (obs_visitor) {
+        rewritten.clear();
+      } else if constexpr (visiting) {
+        bytes.clear();
+      }
       bool over = false;
       for (const Obs &o : updates[t]) {
         Obs x = o;
         rewrite(x, max, est);
         over |= x.type == ArgType::Win || x.type == ArgType::Tie;
         seen.note(x);
-        if constexpr (visiting) {
+        if constexpr (obs_visitor) {
+          rewritten.push_back(x);
+        } else if constexpr (visiting) {
           bytes.push_back(uint8_t(x.type));
           bytes.insert(bytes.end(), x.data, x.data + x.size());
         }
       }
-      if constexpr (visiting) {
+      if constexpr (obs_visitor) {
+        visit.update(std::span<const Obs>(rewritten));
+      } else if constexpr (visiting) {
         bytes.push_back(0);
         visit.update(bytes);
       }
@@ -556,6 +568,44 @@ public:
     seen.hide(b.sides[foe_]);
     fill(b, g);
     return b.sides[foe_];
+  }
+
+  // Walks our view's updates and bookkeeping `after` as our own side of type
+  // `g` (`own_side`), forwarding each update's Obs and non-Wait request to
+  // `visit` (for rebuilding our own history under a resampled type).
+  template <class Visit = NoVisit>
+  void own(const Guess &g, const Seen &seen,
+           std::span<const std::vector<Obs>> updates,
+           std::span<const Bookkeeping> after, Visit &&visit = {}) const {
+    assert(updates.size() == after.size());
+    const uint8_t us = foe_, opp = now_.player;
+    for (size_t t = 0; t < updates.size(); t++) {
+      bool over = false;
+      for (const Obs &x : updates[t]) {
+        over |= x.type == ArgType::Win || x.type == ArgType::Tie;
+      }
+      visit.update(std::span<const Obs>(updates[t]));
+      if (over) {
+        break;
+      }
+      PKMN::Battle b = after[t].battle;
+      b.sides[us] = own_side(b.sides[us], seen, g);
+      // a fainted Pokémon has no status (libpkmn clears it, bookkeeping keeps
+      // it)
+      for (PKMN::Pokemon &p : b.sides[us].pokemon) {
+        if (p.species != PKMN::Data::Species::None && p.hp == 0) {
+          p.status = PKMN::Data::Status(0);
+        }
+      }
+      const pkmn_choice_kind kind =
+          b.sides[us].stored().hp == 0    ? PKMN_CHOICE_SWITCH
+          : b.sides[opp].stored().hp == 0 ? PKMN_CHOICE_PASS
+                                          : PKMN_CHOICE_MOVE;
+      if (kind == PKMN_CHOICE_PASS) {
+        continue;
+      }
+      visit.request(request_data(b, us, kind, Bind{}));
+    }
   }
 
   // Whose view (`now`), and the foe it guesses.

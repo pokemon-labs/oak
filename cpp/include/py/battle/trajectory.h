@@ -1,5 +1,5 @@
 #include <pkmn.h>
-#include <search/mcts.h>
+#include <search/mcts/mcts.h>
 
 namespace Py::Battle::Trajectory {
 struct Header {
