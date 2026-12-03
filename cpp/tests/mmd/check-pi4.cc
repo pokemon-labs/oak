@@ -72,9 +72,7 @@ int main(int argc, char **argv) {
         last = x.battle;
         const BattleData &d = env.battle(x.battle);
         const PKMN::Battle &truth = d.state();
-        const PKMN::Durations truth_d =
-            PKMN::view(*pkmn_gen1_battle_options_chance_durations(
-                const_cast<pkmn_gen1_battle_options *>(&d.options)));
+        const PKMN::Durations truth_d = d.durations();
         rows++;
         encode_pi4(d, out.data());
         for (uint8_t v = 0; v < 2; v++) {

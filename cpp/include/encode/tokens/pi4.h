@@ -34,7 +34,7 @@ inline Showdown::Bookkeeping pi4_bookkeeping(const Showdown::SelfPlay &d,
   pk.player = viewer;
   pk.teamsize = d.bk[viewer].teamsize;
   pk.battle = truth;
-  pk.durations = PKMN::view(PKMN::durations(d.options));
+  pk.durations = d.durations();
   const std::array<uint8_t, 7> num = pi4_numbers(d.view[viewer]);
   const PKMN::Side &ts = truth.sides[foe];
   PKMN::Side &fs = pk.battle.sides[foe];

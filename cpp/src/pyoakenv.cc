@@ -650,7 +650,7 @@ PYBIND11_MODULE(pyoakenv, m) {
                  const SP::BattleData &d = env.battle(x.battle);
                  const PKMN::Battle &b = d.state();
                  encode_oak_battle(
-                     b, PKMN::view(PKMN::durations(d.options)),
+                     b, d.durations(),
                      mon.mutable_data() + i * 2 * 6 * OAK_MON_FIELDS,
                      hp.mutable_data() + i * 2 * 6,
                      active.mutable_data() + i * 2 * OAK_ACTIVE_DIM);

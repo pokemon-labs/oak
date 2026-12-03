@@ -63,6 +63,7 @@ struct SelfPlay {
   SelfPlay &operator=(const SelfPlay &) = delete;
 
   const PKMN::Battle &state() const { return PKMN::view(battle); }
+  const PKMN::Durations &durations() const { return PKMN::view(durations_); }
   uint16_t turn() const { return state().turn; }
 
   struct NoHook {
@@ -120,6 +121,7 @@ struct SelfPlay {
     binds = bd;
     result = 0;
     chance_.durations = durations;
+    durations_ = durations;
     first_ = true;
     for (uint8_t p = 0; p < 2; p++) {
       ask(p, kinds[p]);
@@ -169,6 +171,7 @@ protected:
     first_ = false;
     const PKMN::Battle before = state();
     result = pkmn_gen1_battle_update(&battle, c1, c2, &options);
+    durations_ = *pkmn_gen1_battle_options_chance_durations(&options);
     binds.update(before, state());
     assert(pkmn_result_type(result) != PKMN_RESULT_ERROR);
     used = 0;
@@ -216,6 +219,7 @@ protected:
   }
 
   pkmn_gen1_chance_options chance_{};
+  pkmn_gen1_chance_durations durations_{};
   bool first_ = false;
 };
 

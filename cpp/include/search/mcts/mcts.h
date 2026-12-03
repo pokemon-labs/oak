@@ -806,7 +806,7 @@ template <SearchOptions Options = default_search> struct Search {
     }
   }
 
-  const auto &durations() const noexcept {
+  const auto &durations() noexcept {
     return *pkmn_gen1_battle_options_chance_durations(&options);
   }
 

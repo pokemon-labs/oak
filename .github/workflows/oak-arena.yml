@@ -5,26 +5,6 @@
 name: oak arena bundle (macOS)
 
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - "cpp/CMakeLists.txt"
-      - "cpp/include/showdown/**"
-      - "cpp/include/determinize/**"
-      - "cpp/include/encode/tokens/**"
-      - "cpp/include/nn/causal/**"
-      - "cpp/include/search/mmd/**"
-      - "cpp/include/train/selfplay/**"
-      - "cpp/src/pyoakenv.cc"
-      - "cpp/src/pyoaknet.cc"
-      - "src/oak/__init__.py"
-      - "src/oak/env.py"
-      - "src/oak/arena/**"
-      - "src/oak/nn/causal/**"
-      - "src/oak/search/mmd/**"
-      - "tests/mmd/arena.cjs"
-      - "tests/mmd/check_net_gpu.py"
-      - ".github/workflows/oak-arena.yml"
   workflow_dispatch:
     inputs:
       version:

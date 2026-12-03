@@ -338,12 +338,11 @@ namespace Chance {
 struct Actions {};
 } // namespace Chance
 
-struct alignas(1) Overrides {
-  pkmn_gen1_chance_actions actions;
-  pkmn_gen1_chance_durations durations;
-};
-
 #pragma pack(pop)
+
+struct Overrides {
+  pkmn_gen1_chance_actions actions;
+};
 
 inline PKMN::Battle &view(pkmn_gen1_battle &battle) noexcept {
   return *reinterpret_cast<PKMN::Battle *>(&battle);
@@ -390,5 +389,6 @@ static_assert(sizeof(Boosts) == 4);
 static_assert(sizeof(ActivePokemon) == Layout::Sizes::ActivePokemon);
 static_assert(sizeof(Durations) == Layout::Sizes::Durations);
 static_assert(sizeof(Overrides) == sizeof(pkmn_gen1_calc_overrides));
+static_assert(alignof(Overrides) == alignof(pkmn_gen1_calc_overrides));
 
 } // namespace PKMN

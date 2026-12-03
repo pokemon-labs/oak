@@ -77,10 +77,6 @@ inline auto &durations(pkmn_gen1_battle_options &options) {
   return *pkmn_gen1_battle_options_chance_durations(&options);
 }
 
-inline const auto &durations(const pkmn_gen1_battle_options &options) {
-  return *pkmn_gen1_battle_options_chance_durations(&options);
-}
-
 inline auto log_options(auto &buffer) {
   return pkmn_gen1_log_options{buffer.data(), buffer.size()};
 }
