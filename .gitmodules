@@ -4,9 +4,6 @@
 [submodule "extern/engine"]
 	path = cpp/extern/engine
 	url = https://github.com/lab-oak/engine
-[submodule "extern/argparse"]
-	path = cpp/extern/argparse
-	url = https://github.com/lab-oak/argparse
 [submodule "extern/eigen"]
 	path = cpp/extern/eigen
 	url = https://github.com/lab-oak/eigen

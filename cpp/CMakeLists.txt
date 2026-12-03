@@ -6,7 +6,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_subdirectory(extern/lrsnash EXCLUDE_FROM_ALL)
 add_subdirectory(extern/eigen EXCLUDE_FROM_ALL)
-add_subdirectory(extern/argparse EXCLUDE_FROM_ALL)
 add_subdirectory(extern/pybind11 EXCLUDE_FROM_ALL)
 
 # Libpkmn
@@ -63,12 +62,6 @@ add_library(search_lib STATIC src/search.cc)
 target_include_directories(search_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(search_lib PUBLIC libpkmn_chance nash_lib eigen)
 set_target_properties(search_lib PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-add_executable(benchmark src/benchmark.cc)
-target_link_libraries(benchmark PRIVATE search_lib argparse)
-
-add_executable(search-test src/search-test.cc)
-target_link_libraries(search-test PRIVATE search_lib argparse)
 
 add_library(pyoak SHARED src/pyoak.cc)
 target_include_directories(pyoak PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
