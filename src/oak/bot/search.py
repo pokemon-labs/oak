@@ -29,6 +29,8 @@ import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from enum import Enum, auto
 
 import numpy as np
 import oak
@@ -36,9 +38,41 @@ import oak.search
 import oak.showdown
 
 from . import bayes_nash
-from .config import Config, Policy, Selection
 
 logger = logging.getLogger(__name__)
+
+
+class Policy(Enum):
+    bayesian_nash = auto()
+    empirical = auto()
+    nash = auto()
+    prior = auto()
+    argmax = auto()
+
+
+class Selection(Enum):
+    sample = auto()
+    argmax = auto()
+
+
+@dataclass
+class SearchConfig:
+    budget: str = "1000ms"
+    eval: str | None = None
+    quantize: bool = False
+    bandit: str = "ucb-1.0"
+    matrix_ucb: str = ""
+    our_types: int = 1
+    foe_types: int = 1
+    parallelism: int = 1
+    policy: Policy = Policy.bayesian_nash
+    selection: Selection = Selection.sample
+    policy_min: float = 0.0
+    policy_temp: float = 1.0
+    policy_min_uniform: bool = False
+    skip_bayes: bool = False
+    side_cache: bool = True
+
 
 # one pool for every search, so --threads caps the total even when several
 # battles search at once
@@ -47,21 +81,25 @@ _executor_lock = threading.Lock()
 _local = threading.local()
 
 
-def _get_executor() -> ThreadPoolExecutor:
+def _get_executor(parallelism: int) -> ThreadPoolExecutor:
     global _executor
     if _executor is None:
         with _executor_lock:
             if _executor is None:
-                _executor = ThreadPoolExecutor(max_workers=Config.parallelism)
+                _executor = ThreadPoolExecutor(max_workers=max(1, parallelism))
     return _executor
 
 
-def thread_eval() -> oak.search.Eval:
+def thread_eval(eval_spec: str | None, quantize: bool = False) -> oak.search.Eval:
     """This thread's eval: each search thread parses its own, as oak's vs.cc."""
-    ev = getattr(_local, "eval", None)
-    if ev is None:
-        ev = _local.eval = oak.search.parse_eval(Config.eval or "fp", Config.quantize)
-    return ev
+    key = (eval_spec or "fp", quantize)
+    if (
+        getattr(_local, "eval_key", None) != key
+        or getattr(_local, "eval", None) is None
+    ):
+        _local.eval = oak.search.parse_eval(key[0], key[1])
+        _local.eval_key = key
+    return _local.eval
 
 
 def process_policy(policy, min_val=0.0, temp=1.0) -> np.ndarray:
@@ -108,11 +146,11 @@ def output_to_dict(output: oak.search.Output) -> dict:
     return out
 
 
-def search_cell(battle, durations, caches, budget: str) -> dict:
+def search_cell(battle, durations, caches, budget: str, cfg: SearchConfig) -> dict:
     start = time.perf_counter()
-    bandit = oak.search.parse_bandit(Config.bandit)
-    if Config.matrix_ucb:
-        bandit = parse_matrix_ucb(bandit, Config.matrix_ucb)
+    bandit = oak.search.parse_bandit(cfg.bandit)
+    if cfg.matrix_ucb:
+        bandit = parse_matrix_ucb(bandit, cfg.matrix_ucb)
         heap = oak.search.MatrixUCBNode()
     else:
         heap = oak.search.Node()
@@ -125,7 +163,7 @@ def search_cell(battle, durations, caches, budget: str) -> dict:
         oak.search.parse_budget(budget),
         bandit,
         heap,
-        thread_eval(),
+        thread_eval(cfg.eval, cfg.quantize),
         **kwargs,
     )
     out = output_to_dict(output)
@@ -173,20 +211,22 @@ class Search:
         pool: oak.showdown.Pool,
         caches: oak.search.CachePool | None,
         rng: random.Random,
+        cfg: SearchConfig,
         budget: str | None = None,
     ) -> None:
         self.client = client
+        self.cfg = cfg
         self.us = client.viewer
-        self.budget = budget or Config.budget
+        self.budget = budget or cfg.budget
         sampler = oak.showdown.Sampler(pool, client)
         self.matches = sampler.matches()
 
-        foe, foe_w = _draw(sampler.guess, Config.foe_types, rng)
+        foe, foe_w = _draw(sampler.guess, cfg.foe_types, rng)
         worlds = [sampler.world(g, rng.getrandbits(64)) for g in foe]
         ours, ours_w = [None], [1]
-        if Config.our_types > 1:
+        if cfg.our_types > 1:
             own = worlds[0].own(pool)
-            more, more_w = _draw(own.guess, Config.our_types - 1, rng)
+            more, more_w = _draw(own.guess, cfg.our_types - 1, rng)
             ours += more
             ours_w += more_w
         self.ours = Types(["real"] + [_label(g) for g in ours[1:]], ours_w)
@@ -209,7 +249,7 @@ class Search:
                 self.battles[self.cell(i, j)] = b
         self.caches = {}
         if caches is not None:
-            ev = thread_eval()
+            ev = thread_eval(cfg.eval, cfg.quantize)
             for pair, b in self.battles.items():
                 self.caches[pair] = (
                     caches.get(ev, b.side(0), True),
@@ -226,7 +266,7 @@ class Search:
 
     def run(self) -> None:
         start = time.perf_counter()
-        ex = _get_executor()
+        ex = _get_executor(self.cfg.parallelism)
         futures = {
             ex.submit(
                 search_cell,
@@ -234,13 +274,14 @@ class Search:
                 self.durations,
                 self.caches.get(pair),
                 self.budget,
+                self.cfg,
             ): pair
             for pair in self.indices()
         }
         for future, pair in futures.items():
             self.outputs[pair] = future.result()
         logger.debug(
-            f"oak.search.run: {len(futures)} world(s) (max_workers={Config.parallelism}, "
+            f"oak.search.run: {len(futures)} world(s) (max_workers={self.cfg.parallelism}, "
             f"budget={self.budget}) took {time.perf_counter() - start:.3f}s wall-clock"
         )
 
@@ -273,7 +314,7 @@ class Search:
                 strategy[Policy.argmax][best] += weight
 
     def solve(self) -> None:
-        if Config.skip_bayes:
+        if self.cfg.skip_bayes:
             return
         p1 = bayes_nash.Player(self.p1_actions, self.p1.omega)
         p2 = bayes_nash.Player(self.p2_actions, self.p2.omega)
@@ -304,7 +345,7 @@ class Search:
         out = self.outputs[cell]
         k = out["m"] if self.us == 0 else out["n"]
         choices = out[f"{prefix}_choices"][:k]
-        policy = np.asarray(self.ours.strategies[0][Config.policy][:k], dtype=float)
+        policy = np.asarray(self.ours.strategies[0][self.cfg.policy][:k], dtype=float)
         mapped = self.client.engine_choices(self.battles[cell])
         options = self.client.options
         w = np.zeros(self.client.n)
@@ -326,11 +367,11 @@ class Search:
             w = process_policy(
                 w / w.sum(),
                 (
-                    Config.policy_min / n * (1 - 1e-6)
-                    if Config.policy_min_uniform
-                    else Config.policy_min
+                    self.cfg.policy_min / n * (1 - 1e-6)
+                    if self.cfg.policy_min_uniform
+                    else self.cfg.policy_min
                 ),
-                Config.policy_temp,
+                self.cfg.policy_temp,
             )
         if w.sum() <= 0:
             logger.warning(
@@ -343,13 +384,17 @@ class Search:
             )
         return w / w.sum()
 
-    def summary(self) -> str:
+    def our_value(self) -> float:
         out = self.outputs[self.cell(0, 0)]
-        value = out["empirical_value"] if self.us == 0 else 1 - out["empirical_value"]
-        iterations = sum(o["iterations"] for o in self.outputs.values())
+        return out["empirical_value"] if self.us == 0 else 1.0 - out["empirical_value"]
+
+    def total_iterations(self) -> int:
+        return sum(o["iterations"] for o in self.outputs.values())
+
+    def summary(self) -> str:
         return (
             f"{self.matches} pool teams fit; foe types {self.foe.labels}, ours {self.ours.labels}; "
-            f"{len(self.outputs)} worlds, {iterations} iterations; our value {value:.3f}"
+            f"{len(self.outputs)} worlds, {self.total_iterations()} iterations; our value {self.our_value():.3f}"
         )
 
 
@@ -358,15 +403,16 @@ def choose(
     pool: oak.showdown.Pool,
     caches: oak.search.CachePool | None,
     rng: random.Random,
+    cfg: SearchConfig,
     budget: str | None = None,
-) -> tuple[int, Search]:
-    """One decision: the option of client's to play, and the search."""
-    search = Search(client, pool, caches, rng, budget)
+) -> tuple[int, np.ndarray, Search]:
+    """One decision: the option of client's to play, its weights, and the search."""
+    search = Search(client, pool, caches, rng, cfg, budget)
     search.run()
     search.solve()
     w = search.option_weights()
-    if Config.selection == Selection.sample:
+    if cfg.selection == Selection.sample:
         i = rng.choices(range(len(w)), weights=w, k=1)[0]
     else:
         i = int(np.argmax(w))
-    return i, search
+    return i, w, search

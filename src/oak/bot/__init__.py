@@ -1,7 +1,6 @@
-"""A Showdown bot: IS-MCTS over determinized worlds with oak's search
-(safari's run.py, search.py and bayes_nash.py on oak.showdown).
+"""Unified Showdown / pkmn.bot arena / local bot (`python -m oak.bot`).
 
-    python -m oak.bot --websocket-uri wss://sim3.psim.us/showdown/websocket \
-        --ps-username NAME --bot-mode search_ladder --format gen1ou \
-        --teams TEAMS --predictor-teams ~/teams1500 --eval NET --budget 1000ms
+Subcommands:
+    python -m oak.bot mmd --ckpt CKPT --teams TEAMS [options...]
+    python -m oak.bot ismcts --predictor-teams POOL --teams TEAMS [options...]
 """
