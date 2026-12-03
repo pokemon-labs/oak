@@ -340,6 +340,8 @@ class Battle:
         self.raw = open(os.path.join(bot.args.games_dir, room + ".log"), "a")
         self.out = open(os.path.join(bot.args.games_dir, room + ".jsonl"), "a")
         self.header = None  # ROOM.jsonl's first line, written once the first request shows our team
+        self._deciding = False
+        self._inbox = []
 
     def write_header(self):
         if self.header is not None:
@@ -380,6 +382,9 @@ class Battle:
         self.broken = True
 
     def message(self, text):
+        if self._deciding:
+            self._inbox.append(text)
+            return
         self.raw.write(text + "\n\x00\n")  # messages separated by a NUL line
         self.raw.flush()
         lines = text.split("\n")
@@ -445,7 +450,9 @@ class Battle:
             if self.timer:
                 self.timer.cancel()
             wait = max(self.due - time.monotonic(), SETTLE)
-            self.timer = asyncio.get_running_loop().call_later(wait, self.decide)
+            self.timer = asyncio.get_running_loop().call_later(
+                wait, lambda: asyncio.ensure_future(self.decide())
+            )
         for line in lines:
             if line.startswith("|win|") or line == "|tie" or line.startswith("|tie|"):
                 won = line.startswith("|win|") and to_id(line[5:]) == to_id(
@@ -499,11 +506,22 @@ class Battle:
             self.bot.send(self.room, self.chat)
             self.chat = None
 
-    def decide(self):
+    async def decide(self):
         self.timer = None
+        if self._deciding:
+            return
         text, self.request = self.request, None
         if text is None:
             return
+        self._deciding = True
+        try:
+            await self._decide_inner(text)
+        finally:
+            self._deciding = False
+            while self._inbox and self.room in self.bot.battles:
+                self.message(self._inbox.pop(0))
+
+    async def _decide_inner(self, text):
         self.say_chat()
         rqid = None
         try:
@@ -537,9 +555,17 @@ class Battle:
                 if self.bot.search is not None:
                     try:
                         tic = time.monotonic()
-                        sp, qs, slp = self.bot.search.run_client(
-                            self.client, self.actor, 0, obs, logp
-                        )
+                        async with self.bot.search_lock:
+                            sp, qs, slp = await asyncio.to_thread(
+                                self.bot.search.run_client,
+                                self.client,
+                                self.actor,
+                                0,
+                                obs,
+                                logp,
+                            )
+                        if self.room not in self.bot.battles or self.broken:
+                            return
                         picks, logp, q = sp, slp, [round(float(x), 4) for x in qs[0]]
                         searched = round(time.monotonic() - tic, 2)
                     except Exception as e:  # noqa: BLE001
@@ -823,6 +849,7 @@ class Bot:
         self.ladder_team = "?"  # the pool team the last search went with
         self.ladder_i = 0  # the next requeue's place in --ladder-delays
         self.requeue = None  # the pending requeue's handle
+        self.search_lock = None
 
     def saw_rating(self, elo):
         """Our rating, from a game's end or (in case we missed that) the next
@@ -1330,6 +1357,7 @@ class Bot:
             writer.close()
 
     async def run(self):
+        self.search_lock = asyncio.Lock()
         server = None
         if self.args.control_port:
             server = await asyncio.start_server(
@@ -1350,7 +1378,10 @@ class Bot:
                 self.args.url or LOCAL_SERVER if self.args.server == "local" else SERVER
             )
         )
-        async with websockets.connect(url, max_size=None) as ws:
+        ws_kw = {"max_size": None}
+        if self.arena:
+            ws_kw.update(ping_interval=30, ping_timeout=30)
+        async with websockets.connect(url, **ws_kw) as ws:
             self.ws = ws
             ticker = asyncio.get_running_loop().create_task(self.ticker())
             try:

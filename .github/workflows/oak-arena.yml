@@ -54,7 +54,7 @@ jobs:
         run: git submodule update --init --depth 1
       - uses: mlugg/setup-zig@v2.2.1
         with:
-          version: 0.16.0
+          version: 0.18.0-dev.1005+75d48dfff
       - uses: astral-sh/setup-uv@v6
       - name: libomp, zstd
         run: brew install libomp zstd && echo "OMP_DIR=$(brew --prefix libomp)" >> "$GITHUB_ENV"
