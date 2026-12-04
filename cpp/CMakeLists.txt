@@ -3,6 +3,9 @@ project(oak VERSION 1.2.0)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 add_subdirectory(extern/lrsnash EXCLUDE_FROM_ALL)
 add_subdirectory(extern/eigen EXCLUDE_FROM_ALL)
@@ -138,6 +141,14 @@ else()
 endif()
 set_target_properties(pyoaknet PROPERTIES PREFIX "" SUFFIX ".so")
 set_target_properties(pyoaknet PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(_pymod_map "${CMAKE_CURRENT_BINARY_DIR}/pymod.map")
+  file(WRITE "${_pymod_map}" "{ global: PyInit_*; local: *; };\n")
+  foreach(_pymod pyoak pyoaktrain pyoaksearch pyoaklog pyoakshowdown pyoakenv pyoaknet)
+    target_link_options(${_pymod} PRIVATE "-Wl,--version-script=${_pymod_map}")
+  endforeach()
+endif()
 
 # Showdown tracking checkers (tests/showdown/): one standalone program per
 # file, outside `all`; `make showdown-checks` builds them. They link the

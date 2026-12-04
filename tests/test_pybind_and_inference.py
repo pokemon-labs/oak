@@ -42,9 +42,12 @@ def _generate_sample_games(
         "--seed",
         "42",
     ]
-    subprocess.run(
-        cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"oak.scripts.generate failed (rc={proc.returncode}):\n"
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        )
     data_files = sorted(
         glob.glob(os.path.join(workdir, "**", "*.battle.data"), recursive=True)
     )

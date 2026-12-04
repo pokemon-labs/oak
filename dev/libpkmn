@@ -22,6 +22,48 @@ for opt in Debug ReleaseFast; do
     zig build $BASE_FLAGS $EXTRA -Doptimize=$opt \
       --prefix-lib-dir "$OUT"
 
+    # Zig 0.18-dev bundles compiler_rt's static-only __tls_get_addr in
+    # libpkmn-showdown.a, which shadows glibc's __tls_get_addr@GLIBC_2.3 in
+    # shared libraries and breaks C++ thread_local / std::call_once.
+    if [ "$(uname -s)" = "Linux" ]; then
+      python3 - "../../libpkmn/$opt/$mode/libpkmn-showdown.a" <<'PY'
+import os, subprocess, sys, tempfile
+
+lib = sys.argv[1]
+data = open(lib, "rb").read()
+assert data[:8] == b"!<arch>\n", f"not an ar archive: {lib}"
+pos, ext_names, objs, idx = 8, b"", [], 0
+with tempfile.TemporaryDirectory() as d:
+    while pos < len(data):
+        hdr = data[pos : pos + 60]
+        name = hdr[:16].decode("ascii").strip()
+        size = int(hdr[48:58].decode("ascii").strip())
+        body = data[pos + 60 : pos + 60 + size]
+        pos += 60 + size + (size & 1)
+        if name == "//":
+            ext_names = body
+            continue
+        if name in ("/", "/SYM64/"):
+            continue
+        if name.startswith("/"):
+            off = int(name[1:])
+            real = ext_names[off : ext_names.find(b"\n", off)].decode("ascii").rstrip("/")
+        else:
+            real = name.rstrip("/")
+        out = os.path.join(d, f"{idx}_{os.path.basename(real)}")
+        idx += 1
+        with open(out, "wb") as f:
+            f.write(body)
+        if "compiler_rt" in real:
+            subprocess.check_call(
+                ["objcopy", "--redefine-sym", "__tls_get_addr=__zig_compiler_rt_tls_get_addr", out]
+            )
+        objs.append(out)
+    os.remove(lib)
+    subprocess.check_call(["ar", "rcs", lib, *objs])
+PY
+    fi
+
     ls "../../libpkmn/$opt/$mode"
   done
 done
