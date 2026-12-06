@@ -59,13 +59,13 @@ struct BattleData : public Showdown::SelfPlay {
   void resume(const pkmn_gen1_battle &b,
               const pkmn_gen1_chance_durations &durations,
               const std::array<pkmn_choice_kind, 2> &kinds,
-              const Showdown::Binds &bd, const Showdown::Bookkeeping *bks) {
+              const Showdown::Binds &bd, const Showdown::Bookkeeping *pub_bk) {
     for (auto &c : chunk)
       c.clear();
     trace_log.clear();
     trace_ends.clear();
     asked[0] = asked[1] = false;
-    Showdown::SelfPlay::resume(b, durations, kinds, bd, bks);
+    Showdown::SelfPlay::resume(b, durations, kinds, bd, pub_bk);
   }
 
   Chosen choose(uint8_t p, pkmn_choice c) {

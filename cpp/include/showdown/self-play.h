@@ -39,6 +39,7 @@ struct SelfPlay {
   size_t used = 0; // the last update's bytes in `buffer`, before its null
   pkmn_gen1_battle_options options;
   View view[2];
+  PublicView public_view;
   pkmn_result result;
   RequestData request[2];
   // Showdown's choices for each player's request, and libpkmn's.
@@ -51,11 +52,12 @@ struct SelfPlay {
   bool chosen[2];
   // The last update as each player's view shows it (with its null).
   std::vector<uint8_t> viewed[2];
+  std::vector<uint8_t> public_viewed;
   bool track = false;
-  Bookkeeping bk[2];
-  std::vector<std::vector<Obs>> history[2];
+  Bookkeeping bk;
+  std::vector<std::vector<Obs>> history;
   bool keep_after = false;
-  std::vector<Bookkeeping> after[2];
+  std::vector<Bookkeeping> after;
 
   SelfPlay() = default;
   // `options` points at `buffer`.
@@ -78,6 +80,7 @@ struct SelfPlay {
     battle = b;
     view[0] = View{0};
     view[1] = View{1};
+    public_view = PublicView{};
     if (track) {
       std::array<uint8_t, 2> teamsize{};
       for (size_t s = 0; s < 2; s++) {
@@ -85,11 +88,9 @@ struct SelfPlay {
           teamsize[s] += p.species != PKMN::Data::Species::None;
         }
       }
-      for (uint8_t p = 0; p < 2; p++) {
-        bk[p] = Bookkeeping(p, teamsize, state().sides[p]);
-        history[p].clear();
-        after[p].clear();
-      }
+      bk = Bookkeeping(teamsize);
+      history.clear();
+      after.clear();
     }
     binds = Binds{};
     // libpkmn keeps the chance durations across updates; a new game starts
@@ -108,15 +109,19 @@ struct SelfPlay {
   void resume(const pkmn_gen1_battle &b,
               const pkmn_gen1_chance_durations &durations,
               const std::array<pkmn_choice_kind, 2> &kinds, const Binds &bd,
-              const Bookkeeping *bks) {
+              const Bookkeeping *pub_bk) {
     battle = b;
+    public_view = PublicView{};
     for (uint8_t p = 0; p < 2; p++) {
       view[p] = identity_view(p);
-      if (track) {
-        bk[p] = bks[p];
-        history[p].clear();
-        after[p].clear();
-      }
+      for (uint8_t s = 1; s <= 6; s++)
+        public_view.number[p][s] = s;
+      public_view.seen[p] = 6;
+    }
+    if (track && pub_bk) {
+      bk = *pub_bk;
+      history.clear();
+      after.clear();
     }
     binds = bd;
     result = 0;
@@ -140,9 +145,6 @@ struct SelfPlay {
   template <class Hook = NoHook>
   Chosen choose_with(uint8_t p, pkmn_choice c, Hook &&hook = {}) {
     assert(needs_choice(p));
-    if (track) {
-      bk[p].chose(bk[p].selected(request[p], c));
-    }
     pending[p] = engine_choice(c, {legal[p].data(), n_legal[p]});
     chosen[p] = true;
     const uint8_t q = 1 - p;
@@ -179,6 +181,20 @@ protected:
       used += 1 + message_size(ArgType(buffer[used]), &buffer[used + 1]);
     }
     hook.on_raw({buffer.data(), used});
+    if (track) {
+      public_viewed.assign(buffer.begin(),
+                           buffer.begin() + std::ptrdiff_t(used + 1));
+      public_viewed[used] = 0;
+      const size_t pn = public_view.apply(public_viewed);
+      public_viewed.resize(pn);
+      public_viewed.push_back(0);
+      std::vector<Obs> obs = split({public_viewed.data(), pn});
+      bk.update(obs);
+      history.push_back(std::move(obs));
+      if (keep_after) {
+        after.push_back(bk);
+      }
+    }
     for (uint8_t p = 0; p < 2; p++) {
       std::vector<uint8_t> &copy = viewed[p];
       copy.assign(buffer.begin(), buffer.begin() + std::ptrdiff_t(used + 1));
@@ -187,14 +203,6 @@ protected:
       copy.resize(n);
       copy.push_back(0);
       hook.on_view(p, {copy.data(), n});
-      if (track) {
-        std::vector<Obs> obs = split({copy.data(), n});
-        bk[p].update(obs, history[p]);
-        history[p].push_back(std::move(obs));
-        if (keep_after) {
-          after[p].push_back(bk[p]);
-        }
-      }
       if (over()) {
         request[p] = RequestData{};
         request[p].kind = RequestData::Wait;
@@ -213,9 +221,6 @@ protected:
         legal[p].data(), legal[p].size()));
     request[p] = request_data(state(), p, kind, binds.of(state(), p));
     n_option[p] = showdown_choices(request[p], option[p].data());
-    if (track) {
-      bk[p].request(request[p]);
-    }
   }
 
   pkmn_gen1_chance_options chance_{};

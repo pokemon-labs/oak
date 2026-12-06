@@ -447,7 +447,7 @@ private:
           if (state()) {
             const size_t st = sh.states.size();
             sh.states.resize(st + STATE_FIELDS);
-            Encode::Tokens::encode_state(d.bk[p], &sh.states[st]);
+            Encode::Tokens::encode_state(d.bk, p, &sh.states[st]);
           }
           d.asked[p] = true;
           sh.decisions.push_back(x);

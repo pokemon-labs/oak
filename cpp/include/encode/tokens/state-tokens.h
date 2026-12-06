@@ -96,10 +96,11 @@ inline int16_t *mons(const PKMN::Side &side, const PKMN::Duration &d,
 
 } // namespace state_detail
 
-// `out` gets STATE_FIELDS int16s, from bk.player's view.
-inline void encode_state(const Showdown::Bookkeeping &bk, int16_t *out) {
+// `out` gets STATE_FIELDS int16s, from `viewer`'s perspective.
+inline void encode_state(const Showdown::Bookkeeping &bk, uint8_t viewer,
+                         int16_t *out) {
   const PKMN::Battle &b = bk.battle;
-  const uint8_t us = bk.player, foe = 1 - us;
+  const uint8_t us = viewer, foe = 1 - us;
   int16_t *o = out;
   *o++ = int16_t(std::min(b.turn, MAX_TURN));
   o = state_detail::active(b.sides[us], bk.durations.get(us), o);
@@ -107,17 +108,18 @@ inline void encode_state(const Showdown::Bookkeeping &bk, int16_t *out) {
   o = state_detail::mons(b.sides[us], bk.durations.get(us), bk.teamsize[us], o);
   o = state_detail::mons(b.sides[foe], bk.durations.get(foe), bk.teamsize[foe],
                          o);
-  encode_features(bk, o);
+  encode_features(bk, viewer, o);
 }
 
 // The last-move state (pi4): LAST_FIELDS int16s after STATE_FIELDS.
 inline constexpr size_t LAST_SIDE_FIELDS = 4;
 inline constexpr size_t LAST_FIELDS = 1 + 2 * LAST_SIDE_FIELDS;
 
-inline void encode_last(const Showdown::Bookkeeping &bk, int16_t *out) {
+inline void encode_last(const Showdown::Bookkeeping &bk, uint8_t viewer,
+                        int16_t *out) {
   const PKMN::Battle &b = bk.battle;
   *out++ = int16_t(std::min<uint16_t>(b.last_damage, INT16_MAX));
-  for (const uint8_t s : {bk.player, uint8_t(1 - bk.player)}) {
+  for (const uint8_t s : {viewer, uint8_t(1 - viewer)}) {
     const PKMN::Side &side = b.sides[s];
     const bool counterable = b.last_moves[s].counterable != 0;
     *out++ = int16_t(side.last_selected_move);

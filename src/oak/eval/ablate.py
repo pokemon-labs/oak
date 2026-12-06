@@ -66,7 +66,7 @@ def summaries(net, data):
     tokens = torch.from_numpy(data.tokens)
     request = torch.from_numpy(data.request)
     out = torch.empty(N, net.c.d)
-    for rows in buckets(lengths, list(LINE_EDGES), 256):
+    for rows in buckets(lengths, list(LINE_EDGES), 64):
         L = line_edge(int(lengths[rows].max()))
         j = np.arange(L)
         first = off[rows + 1] - lengths[rows]
@@ -86,8 +86,8 @@ def history(net, data, s, window):
     net.c = dataclasses.replace(old, window=window)
     h = torch.empty_like(s)
     try:
-        for a in range(0, len(data.length), 64):
-            g = np.arange(a, min(a + 64, len(data.length)))
+        for a in range(0, len(data.length), 4):
+            g = np.arange(a, min(a + 4, len(data.length)))
             start, length = data.start[g], data.length[g]
             x = torch.zeros(len(g), int(length.max()), s.shape[1])
             for r, (b, n) in enumerate(zip(start, length)):
@@ -103,8 +103,8 @@ def history(net, data, s, window):
 def decide(net, data, h, state):
     logits, value = [], []
     req, ch, n = (torch.from_numpy(a) for a in (data.request, data.choices, data.n))
-    for a in range(0, len(h), 4096):
-        sl = slice(a, a + 4096)
+    for a in range(0, len(h), 512):
+        sl = slice(a, a + 512)
         lg, v = net.decide(h[sl], req[sl], ch[sl], n[sl], state[sl])
         logits.append(lg)
         value.append(v)

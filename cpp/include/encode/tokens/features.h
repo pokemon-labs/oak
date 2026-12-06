@@ -205,10 +205,11 @@ inline int16_t *incoming(const PKMN::Side &us, const PKMN::Side &foe, uint8_t k,
 
 } // namespace features
 
-// `out` gets FEATURE_FIELDS int16s, from bk.player's view.
-inline void encode_features(const Showdown::Bookkeeping &bk, int16_t *out) {
-  const PKMN::Side &us = bk.battle.sides[bk.player];
-  const PKMN::Side &foe = bk.battle.sides[1 - bk.player];
+// `out` gets FEATURE_FIELDS int16s, from `viewer`'s perspective.
+inline void encode_features(const Showdown::Bookkeeping &bk, uint8_t viewer,
+                            int16_t *out) {
+  const PKMN::Side &us = bk.battle.sides[viewer];
+  const PKMN::Side &foe = bk.battle.sides[1 - viewer];
   int16_t *o = out;
   for (const PKMN::MoveSlot &m : us.active.moves)
     o = features::move(us, foe, m.id, o);

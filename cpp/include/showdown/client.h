@@ -271,7 +271,6 @@ public:
     req = read(v);
     n = req.kind == RequestData::Wait ? 0
                                       : showdown_choices(req, options.data());
-    bk_.request(req);
     return req.kind != RequestData::Wait;
   }
 
@@ -295,13 +294,8 @@ public:
     return rqid >= 0 ? s + "|" + std::to_string(rqid) : s;
   }
 
-  // Choice `i` is sent: the bookkeeping hears it.
-  // Returns its text.
-  std::string choose(uint8_t i) {
-    std::string s = choice(i);
-    bk_.chose(bk_.selected(req, options[i]));
-    return s;
-  }
+  // Choice `i` is sent. Returns its text.
+  std::string choose(uint8_t i) { return choice(i); }
 
   uint8_t viewer() const { return viewer_; }
 
@@ -349,6 +343,7 @@ private:
   bool started_ = false; // whether `start` has been fed
   std::vector<std::vector<std::string>> pending_;
   std::array<uint8_t, 2> teamsize_{6, 6};
+  PublicView pub_view_;
   Bookkeeping bk_;
   std::vector<std::vector<Obs>> history_;
   std::vector<Bookkeeping> after_;
@@ -412,23 +407,8 @@ private:
           max_hp_[i] = max[k];
       }
     }
-    Team team(size);
-    for (size_t i = 0; i < size; i++) {
-      const json::Value &x = pokemon[at[i]];
-      Set &set = team[i];
-      details(client::text(x, "details"), set.species, set.level);
-      set.moves = {};
-      const json::Value &moves = x["moves"];
-      if (moves.type != json::Value::Array || moves.size() > 4)
-        client::bad_request("bad moves");
-      for (size_t k = 0; k < moves.size(); k++) {
-        if (moves[k].type != json::Value::String)
-          client::bad_request("bad moves");
-        set.moves[k] = client::move_id(moves[k].string);
-      }
-    }
     teamsize_[viewer_] = uint8_t(size);
-    bk_ = Bookkeeping(viewer_, teamsize_, PKMN::Init::init_side(team));
+    bk_ = Bookkeeping(teamsize_);
   }
 
   // DETAILS: species[, Llevel][, M|F][, shiny]
@@ -458,9 +438,8 @@ private:
 
   void parse_pending() {
     for (const std::vector<std::string> &lines : pending_) {
-      const std::vector<uint8_t> bytes = parser_->parse(lines);
-      std::vector<Obs> obs = split(bytes);
-      for (const Obs &o : obs) {
+      std::vector<uint8_t> bytes = parser_->parse(lines);
+      for (const Obs &o : split(bytes)) {
         if (o.type == ArgType::Switch && ident_player(o.data[0]) == viewer_)
           appeared_[ident_slot(o.data[0]) - 1] = true;
         if (o.type == ArgType::Move && ident_player(o.data[0]) == viewer_) {
@@ -468,6 +447,9 @@ private:
               PKMN::Data::Move(o.data[1]));
         }
       }
+      const size_t len = pub_view_.apply(bytes);
+      bytes.resize(len);
+      std::vector<Obs> obs = split(bytes);
       bk_.update(obs, history_);
       history_.push_back(std::move(obs));
       after_.push_back(bk_);

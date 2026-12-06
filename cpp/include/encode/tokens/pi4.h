@@ -31,8 +31,7 @@ inline Showdown::Bookkeeping pi4_bookkeeping(const Showdown::SelfPlay &d,
   const uint8_t foe = 1 - viewer;
   const PKMN::Battle &truth = d.state();
   Showdown::Bookkeeping pk;
-  pk.player = viewer;
-  pk.teamsize = d.bk[viewer].teamsize;
+  pk.teamsize = d.bk.teamsize;
   pk.battle = truth;
   pk.durations = d.durations();
   const std::array<uint8_t, 7> num = pi4_numbers(d.view[viewer]);
@@ -50,12 +49,11 @@ inline Showdown::Bookkeeping pi4_bookkeeping(const Showdown::SelfPlay &d,
       v.set_transform_species(uint8_t((t & 8) | num[t & 7]));
   }
   for (uint8_t s = 0; s < 2; s++) {
-    const Showdown::Bookkeeping &other = d.bk[1 - s]; // s is its foe
     pk.battle.sides[s].last_selected_move =
-        other.battle.sides[s].last_selected_move;
-    pk.battle.sides[s].last_used_move = other.battle.sides[s].last_used_move;
-    pk.battle.last_moves[s] = other.battle.last_moves[s];
-    pk.unshown[s] = other.unshown[s];
+        d.bk.battle.sides[s].last_selected_move;
+    pk.battle.sides[s].last_used_move = d.bk.battle.sides[s].last_used_move;
+    pk.battle.last_moves[s] = d.bk.battle.last_moves[s];
+    pk.unshown[s] = d.bk.unshown[s];
   }
   return pk;
 }
@@ -65,8 +63,8 @@ inline void encode_pi4(const Showdown::SelfPlay &d, int16_t *out) {
   for (uint8_t v = 0; v < 2; v++) {
     const Showdown::Bookkeeping pk = pi4_bookkeeping(d, v);
     int16_t *o = out + v * PI4_FIELDS;
-    encode_state(pk, o);
-    encode_last(pk, o + STATE_FIELDS);
+    encode_state(pk, v, o);
+    encode_last(pk, v, o + STATE_FIELDS);
   }
 }
 

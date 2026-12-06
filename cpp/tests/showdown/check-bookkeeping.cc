@@ -1,30 +1,29 @@
 // Checks bookkeeping.h against the true battle, as safari's
 // tests/client.py checks PSBattle: random self-play, and after every update
-// each player's Bookkeeping, fed that player's view (view.h), must match
+// the single purely-public Bookkeeping, fed PublicView (view.h), must match
 // the truth by oak's compare_battles (cpp/include/libpkmn/client.h) under
-// safari's key: the substitute's HP within 20, Bide's damage within 50,
-// binding not compared, the other side's HP within 15, its last selected
-// move and the slot it selected not compared (a full paralysis or a sleep
-// leaves the choice out of the log), the last damage within 15. Also the
-// other side's recharging after a move that can flinch hit it: a flinch
-// clears the recharge, and moving second it leaves nothing in the log.
-// And a substitute's HP once a Psywave hit it, until it goes: Psywave's
-// damage to it is never shown.
+// safari's key for BOTH sides: the substitute's HP within 20, Bide's damage
+// within 50, binding not compared, both sides' HP within 15, both sides' last
+// selected move and the slot selected not compared (a full paralysis or a sleep
+// leaves the choice out of the log), the last damage within 15. Also either
+// side's recharging after a move that can flinch hit it: a flinch clears the
+// recharge, and moving second it leaves nothing in the log. And a substitute's
+// HP once a Psywave hit it, until it goes: Psywave's damage to it is never
+// shown.
 //
 // Teams: 6 distinct species a side, level 100, 4 random moves each (the
 // species distinct so the bench matches by species); a banned move is left
-// out. Choices uniform over Showdown's (request-data.h), played as libpkmn's,
-// and the bookkeeping hears each as the player knows it
-// (Bookkeeping::selected). A game stops at its first mismatch, which is counted
-// by its reason; the first few are printed with the update's log (oak's text)
-// and both battles.
+// out. Choices uniform over Showdown's (request-data.h), played as libpkmn's.
+// A game stops at its first mismatch, which is counted by its reason; the
+// first few are printed with the update's log (oak's text) and both battles.
 //
 //   check-bookkeeping [GAMES] [SEED] [BANNED,MOVES,...|-] [REASON]
 //   [--force-bind] [--random] [--teams FILE]
 // Also `unshown` (Counter's "maybe desync", 2026-11-24): after every update,
-// the other side's tracked last_selected_move against libpkmn's; a
-// difference with the flag clear is unsound (printed, and failing the run
-// when it changes the move's counterability), and how often the flag is set.
+// each side's tracked last_selected_move against libpkmn's; a difference with
+// the flag clear is unsound (printed, and failing the run when it changes the
+// move's counterability), and how often the flag is set. Also checks the
+// 32-update raw action history ring buffer invariants.
 //
 // BANNED is a comma-separated list of move names as libpkmn spells them
 // (e.g. Mimic,Metronome,MirrorMove,Transform), or - for none; with REASON only
@@ -131,10 +130,10 @@ bool flinch_move(PKMN::Data::Move m) {
          m == BoneClub || m == HyperFang || m == RollingKick;
 }
 
-// safari's get_match_keys, the other side being `foe`, `own` the
-// bookkeeping it checks.
-std::pair<PKMN::Battle, PKMN::Durations>
-keys(uint8_t foe, const PKMN::Battle &own, const bool psy_sub[2]) {
+// safari's get_match_keys, symmetric for both sides (purely public view),
+// `own` the bookkeeping it checks.
+std::pair<PKMN::Battle, PKMN::Durations> keys(const PKMN::Battle &own,
+                                              const bool psy_sub[2]) {
   PKMN::Battle b{};
   PKMN::Durations d{};
   for (uint8_t i = 0; i < 2; i++) {
@@ -143,15 +142,15 @@ keys(uint8_t foe, const PKMN::Battle &own, const bool psy_sub[2]) {
     v.set_state(50);
     v.set_binding(true);
     d.get(i).set_binding(1);
+    b.sides[i].pokemon[0].hp = 15;
+    b.sides[i].last_selected_move = PKMN::Data::Move(1);
+    b.last_moves[i].index = 1;
+    if (own.sides[i].active.volatiles.recharging() &&
+        flinch_move(own.sides[1 - i].last_used_move)) {
+      b.sides[i].active.volatiles.set_recharging(true);
+    }
   }
-  b.sides[foe].pokemon[0].hp = 15;
-  b.sides[foe].last_selected_move = PKMN::Data::Move(1);
-  b.last_moves[foe].index = 1;
   b.last_damage = 15;
-  if (own.sides[foe].active.volatiles.recharging() &&
-      flinch_move(own.sides[1 - foe].last_used_move)) {
-    b.sides[foe].active.volatiles.set_recharging(true);
-  }
   return {b, d};
 }
 
@@ -242,16 +241,13 @@ int main(int argc, char **argv) {
     PKMN::Durations truth_d{};
     const std::array<uint8_t, 2> sizes = {uint8_t(t1.size()),
                                           uint8_t(t2.size())};
-    Bookkeeping bks[2] = {Bookkeeping(0, sizes, PKMN::view(b).sides[0]),
-                          Bookkeeping(1, sizes, PKMN::view(b).sides[1])};
-    View views[2] = {View{0}, View{1}};
+    Bookkeeping bk(sizes);
+    PublicView pview{};
     Binds binds;
     std::array<uint8_t, LOG_SIZE> buf{};
     pkmn_gen1_battle_options options{};
     pkmn_choice c[2] = {0, 0};
-    // each player's last request, and the choice as it knows it
     RequestData rq[2]{};
-    pkmn_choice sel[2] = {0, 0};
     std::vector<std::string> text;
     bool psy_sub[2] = {false, false};
     bool bad = false;
@@ -260,8 +256,6 @@ int main(int argc, char **argv) {
       pkmn_gen1_chance_options chance{};
       chance.durations = std::bit_cast<pkmn_gen1_chance_durations>(truth_d);
       pkmn_gen1_battle_options_set(&options, &log, &chance, nullptr);
-      for (uint8_t p = 0; p < 2; p++)
-        bks[p].chose(sel[p]);
       const PKMN::Battle before = PKMN::view(b);
       const pkmn_result r = pkmn_gen1_battle_update(&b, c[0], c[1], &options);
       {
@@ -322,24 +316,57 @@ int main(int argc, char **argv) {
         n[p] = pkmn_gen1_battle_choices(&b, p ? PKMN_PLAYER_P2 : PKMN_PLAYER_P1,
                                         kind, opts[p].data(), opts[p].size());
       }
-      for (uint8_t p = 0; p < 2 && !bad; p++) {
+      {
         std::array<uint8_t, LOG_SIZE> v = buf;
-        const size_t len = views[p].apply({v.data(), used + 1});
-        bks[p].update(split({v.data(), len}));
+        const size_t len = pview.apply({v.data(), used + 1});
+        bk.update(split({v.data(), len}));
         if (!pkmn_result_type(r)) {
-          const pkmn_choice_kind kind =
-              p ? pkmn_result_p2(r) : pkmn_result_p1(r);
-          rq[p] =
-              request_data(PKMN::view(b), p, kind, binds.of(PKMN::view(b), p));
-          bks[p].request(rq[p]);
+          for (uint8_t p = 0; p < 2; p++) {
+            const pkmn_choice_kind kind =
+                p ? pkmn_result_p2(r) : pkmn_result_p1(r);
+            rq[p] = request_data(PKMN::view(b), p, kind,
+                                 binds.of(PKMN::view(b), p));
+          }
         }
-        {
-          const uint8_t f = uint8_t(1 - p);
+        // Check raw_history ring buffer invariants.
+        const size_t expected_hist =
+            std::min<size_t>(size_t(turn), Bookkeeping::HISTORY_CAP);
+        if (bk.history_size() != expected_hist) {
+          bad = true;
+          failed++;
+          reasons["raw_history size mismatch"]++;
+        } else if (expected_hist > 0) {
+          const RawUpdate &ru = bk.recent(0);
+          if (ru.moved_first > 2) {
+            bad = true;
+            failed++;
+            reasons["raw_history invalid moved_first"]++;
+          }
+          for (uint8_t s = 0; s < 2 && !bad; s++) {
+            const SideAction &sa = ru.side[s];
+            const bool needs_actor = sa.kind == ActionKind::Move ||
+                                     sa.kind == ActionKind::Switch ||
+                                     sa.kind == ActionKind::UnrevealedMove;
+            if (needs_actor && sa.actor_species == 0) {
+              bad = true;
+              failed++;
+              reasons["raw_history missing actor_species"]++;
+            }
+            if ((sa.kind == ActionKind::Move || sa.kind == ActionKind::Switch ||
+                 sa.kind == ActionKind::ForceSwitch) &&
+                sa.payload == 0) {
+              bad = true;
+              failed++;
+              reasons["raw_history missing payload"]++;
+            }
+          }
+        }
+        for (uint8_t f = 0; f < 2; f++) {
           const PKMN::Data::Move truth =
               PKMN::view(b).sides[f].last_selected_move;
           const PKMN::Data::Move tracked =
-              bks[p].battle.sides[f].last_selected_move;
-          const bool flag = bks[p].unshown[f];
+              bk.battle.sides[f].last_selected_move;
+          const bool flag = bk.unshown[f];
           views_n++;
           flagged += flag;
           flagged_same += flag && truth == tracked;
@@ -351,10 +378,9 @@ int main(int argc, char **argv) {
               const bool counter = counterable(truth) != counterable(tracked);
               counter_unflagged += counter;
               if (printed_unshown++ < 3) {
-                std::printf("== unshown: game %zu, turn %d, p%d's view of p%d: "
+                std::printf("== unshown: game %zu, turn %d, side p%d: "
                             "selected %s, tracked %s%s\n",
-                            g, turn, p + 1, f + 1,
-                            PKMN::move_string(truth).c_str(),
+                            g, turn, f + 1, PKMN::move_string(truth).c_str(),
                             PKMN::move_string(tracked).c_str(),
                             counter ? " (counterability differs)" : "");
                 const size_t from = text.size() > 12 ? text.size() - 12 : 0;
@@ -364,23 +390,25 @@ int main(int argc, char **argv) {
             }
           }
         }
-        const auto [key, dkey] = keys(uint8_t(1 - p), bks[p].battle, psy_sub);
-        std::string reason;
-        if (!PKMN::Client::compare_battles(bks[p].battle, bks[p].durations,
-                                           PKMN::view(b), truth_d, key, dkey,
-                                           reason)) {
-          bad = true;
-          failed++;
-          reasons["p" + std::to_string(p + 1) + "'s view: " + reason]++;
-          if (reason.find(only) != std::string::npos && printed++ < 3) {
-            std::printf("== game %zu, turn %d, p%d's view: %s\n", g, turn,
-                        p + 1, reason.c_str());
-            const size_t from = text.size() > 30 ? text.size() - 30 : 0;
-            for (size_t j = from; j < text.size(); j++)
-              std::printf("%s\n", text[j].c_str());
-            std::printf("truth:\n%sbookkeeping:\n%s",
-                        battle_string(PKMN::view(b), truth_d).c_str(),
-                        battle_string(bks[p].battle, bks[p].durations).c_str());
+        if (!bad) {
+          const auto [key, dkey] = keys(bk.battle, psy_sub);
+          std::string reason;
+          if (!PKMN::Client::compare_battles(bk.battle, bk.durations,
+                                             PKMN::view(b), truth_d, key, dkey,
+                                             reason)) {
+            bad = true;
+            failed++;
+            reasons[reason]++;
+            if (reason.find(only) != std::string::npos && printed++ < 3) {
+              std::printf("== game %zu, turn %d: %s\n", g, turn,
+                          reason.c_str());
+              const size_t from = text.size() > 30 ? text.size() - 30 : 0;
+              for (size_t j = from; j < text.size(); j++)
+                std::printf("%s\n", text[j].c_str());
+              std::printf("truth:\n%sbookkeeping:\n%s",
+                          battle_string(PKMN::view(b), truth_d).c_str(),
+                          battle_string(bk.battle, bk.durations).c_str());
+            }
           }
         }
       }
@@ -437,7 +465,6 @@ int main(int argc, char **argv) {
           }
         }
         c[p] = engine_choice(option, {opts[p].data(), n[p]});
-        sel[p] = bks[p].selected(rq[p], option);
       }
     }
   }

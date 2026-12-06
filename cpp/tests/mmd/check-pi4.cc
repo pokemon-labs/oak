@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
               pk.battle, pk.durations, truth, truth_d, key, dkey, reason);
           for (uint8_t k = 1; ok && k <= 6; k++) {
             const PKMN::Data::Species seen =
-                d.bk[v].battle.sides[foe].pokemon[k - 1].species;
+                d.bk.battle.sides[foe].pokemon[k - 1].species;
             if (seen != PKMN::Data::Species::None &&
                 pk.battle.sides[foe].pokemon[k - 1].species != seen) {
               ok = false;
@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
             }
           }
           for (uint8_t s = 0; s < 2; s++) {
-            const Bookkeeping &other = d.bk[1 - s];
+            const Bookkeeping &other = d.bk;
             if (ok && (pk.battle.sides[s].last_selected_move !=
                            other.battle.sides[s].last_selected_move ||
                        pk.unshown[s] != other.unshown[s] ||
