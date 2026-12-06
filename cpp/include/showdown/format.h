@@ -247,7 +247,7 @@ private:
       std::string s =
           "|move|" + ident(d[0]) + "|" + move_name(d[1]) + "|" + ident(d[2]);
       if (d[3] != 0)
-        s += "|[from] " + move_name(d[4]);
+        s += "|[from] move: " + move_name(d[4]);
       out.push_back(s);
       return;
     }

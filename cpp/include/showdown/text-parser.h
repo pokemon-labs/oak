@@ -401,9 +401,12 @@ private:
       const uint8_t source = ident(l[0]);
       const uint8_t m = move_named(l[1]);
       const uint8_t tgt = l.args.size() > 2 ? target(l[2]) : 0;
-      // [from] another move (Metronome's, Mirror Move's), not lockedmove
+      // [from] a move (Metronome, Mirror Move, or locked/semi-locked
+      // continuation)
       bool from = false;
-      const std::string_view f = l.get("[from]", &from);
+      std::string_view f = l.get("[from]", &from);
+      if (from && f.starts_with("move: "))
+        f.remove_prefix(6);
       from = from && moves_.contains(f);
       t(ArgType::Move);
       b(source);

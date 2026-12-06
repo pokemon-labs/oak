@@ -832,31 +832,35 @@ private:
     PKMN::Duration &d = dur(s);
     const bk::Move m = bk::Move(o.u8(1));
     const bool from = o.u8(3) != 0;
+    const bk::Move from_move = from ? bk::Move(o.u8(4)) : bk::Move::None;
+    const bool from_self = from && from_move == m;
+    const bool from_metronome = !from_self && from_move == bk::Move::Metronome;
+    const bool from_mirror = !from_self && from_move == bk::Move::MirrorMove;
+    const bool from_caller = from_metronome || from_mirror;
     // A move Metronome or Mirror Move calls is the same action as the call.
-    if (!from)
+    // Locked/semi-locked continuations (`from_self`) are a new turn's action.
+    if (!from_caller)
       before_move(s);
     // Moving shows it wasn't recharging (a flinch can clear it unseen).
     v.set_recharging(false);
     store_stats();
-    const bk::Move from_move = from ? bk::Move(o.u8(4)) : bk::Move::None;
     const bool missed = amended(ArgType::LastMiss);
     const bool still = amended(ArgType::LastStill);
-    const bool from_metronome = from_move == bk::Move::Metronome;
-    const bool from_mirror = from_move == bk::Move::MirrorMove;
     const bool rage = m == bk::Move::Rage;
     // Fly and Dig charge as the charging moves do
     const bool charging = bk::charging_move(m) || bk::invulnerable_move(m);
     const bool thrashing = bk::thrashing_move(m);
-    // A binding move's later turns show the move that started it: the
-    // binding move, or the Metronome or Mirror Move that called it. Any
-    // other move means the bind ran out (silently) before this one.
-    const bool ran_out = v.binding() && m != bind_shown[s];
+    // A binding move's later turns show `[from] move: <move>` (`from_self`),
+    // where `<move>` is the binding move (or the move selected during a
+    // Metronome/Mirror Move bind on Showdown). Any other move — or a fresh
+    // binding move without `from_self` — means the previous bind ran out
+    // (silently).
+    const bool ran_out = v.binding() && !from_self;
     if (ran_out) {
       v.set_binding(false);
       d.set_binding(0);
     }
-    const bool binding =
-        bk::binding_move(m) || (v.binding() && m == bind_shown[s]);
+    const bool binding = bk::binding_move(m) || (v.binding() && from_self);
     if (binding) {
       od.active.volatiles.set_recharging(false);
     } else {
@@ -893,7 +897,7 @@ private:
     if (from_mimic) {
       for (PKMN::MoveSlot *ms :
            {&sd.active.moves[mimic], &sd.stored().moves[mimic]}) {
-        ms->pp = uint8_t(std::max(0, ms->pp - int(spend)));
+        ms->pp = uint8_t((ms->pp - int(spend)) & 63);
       }
     }
     // A lock's later turn (Rage, Thrash, a charge's second turn, a bind)
@@ -912,16 +916,16 @@ private:
         }
         for (PKMN::MoveSlot &ms : sd.stored().moves) {
           if (ms.id == own)
-            ms.pp = uint8_t(std::max(0, ms.pp - int(spend)));
+            ms.pp = uint8_t((ms.pp - int(spend)) & 63);
         }
       }
       for (PKMN::MoveSlot &ms : sd.active.moves) {
         if (ms.id == own)
-          ms.pp = uint8_t(std::max(0, ms.pp - int(spend)));
+          ms.pp = uint8_t((ms.pp - int(spend)) & 63);
       }
     }
     if (!cont)
-      via[s] = from ? from_move : bk::Move::None;
+      via[s] = from_caller ? from_move : bk::Move::None;
     if ((rage || deduct || v.thrashing()) && !(charging && !v.charging())) {
       sd.last_used_move = m;
       sd.last_selected_move = m;
@@ -930,7 +934,11 @@ private:
     // or Mirror Move called (ours comes from our choice, `chose`, but a
     // choice under maybeLocked, taken as the bind going on, shows here once
     // the bind ran out).
-    if ((s != player || ran_out) && !from) {
+    if ((s != player || ran_out ||
+         (m != bk::Move::Struggle &&
+          (battle.last_moves[s].index == 0 ||
+           sd.active.moves[battle.last_moves[s].index - 1].id != m))) &&
+        !from) {
       battle.last_moves[s].index = 1;
       for (uint8_t j = 0; j < 4; j++) {
         if (sd.active.moves[j].id == m) {
@@ -970,11 +978,16 @@ private:
     } else {
       if (binding) {
         if (v.binding()) {
-          d.set_binding(std::min(4, d.binding() + 1));
+          if (d.binding() >= 4) {
+            v.set_binding(false);
+            d.set_binding(0);
+          } else {
+            d.set_binding(d.binding() + 1);
+          }
         } else {
           v.set_binding(true);
           d.set_binding(1);
-          bind_shown[s] = from ? from_move : m;
+          bind_shown[s] = from_caller ? from_move : m;
         }
       }
       if (m == bk::Move::Bide) {
@@ -1020,59 +1033,82 @@ private:
     }
   }
 
+  // Mirrors mechanics.zig Effects.boost and Effects.unboost directly
+  // (boost caps at 999; unboost floors at 1 with no 999 cap).
   void boost(const Obs &o) {
-    const uint8_t s = side_of(o.u8(0)), opp = 1 - s;
     const uint8_t reason = o.u8(1);
-    const int amount = int(o.u8(2)) - 6;
     if (reason == bk::BoostSpd)
       return;
+    const int amount = int(o.u8(2)) - 6;
+    if (amount > 0)
+      apply_boost(o, reason, amount);
+    else if (amount < 0)
+      apply_unboost(o, reason, -amount);
+  }
+
+  void apply_boost(const Obs &o, uint8_t reason, int amount) {
+    const uint8_t s = side_of(o.u8(0)), opp = 1 - s;
     PKMN::ActivePokemon &a = side(s).active;
-    if (amount > 0) {
-      const PKMN::Stats &base = unmodified(s);
-      const auto up = [&](int8_t cur, auto set, uint16_t from, uint16_t &to) {
-        const int8_t b = int8_t(std::min(6, cur + amount));
-        set(b);
-        to = PKMN::Init::boost(from, b);
-      };
-      switch (reason) {
-      case bk::BoostRage:
-      case bk::BoostAtk:
-        up(
-            a.boosts.atk(), [&](int8_t b) { a.boosts.set_atk(b); }, base.atk,
-            a.stats.atk);
-        if (reason == bk::BoostRage)
-          return;
-        break;
-      case bk::BoostDef:
-        up(
-            a.boosts.def(), [&](int8_t b) { a.boosts.set_def(b); }, base.def,
-            a.stats.def);
-        break;
-      case bk::BoostSpe:
-        up(
-            a.boosts.spe(), [&](int8_t b) { a.boosts.set_spe(b); }, base.spe,
-            a.stats.spe);
-        break;
-      case bk::BoostSpa:
-        up(
-            a.boosts.spc(), [&](int8_t b) { a.boosts.set_spc(b); }, base.spc,
-            a.stats.spc);
-        break;
-      case bk::BoostEva:
-        a.boosts.set_eva(int8_t(std::min(6, a.boosts.eva() + amount)));
-        break;
-      case bk::BoostAcc:
-        a.boosts.set_acc(int8_t(std::min(6, a.boosts.acc() + amount)));
-        break;
-      default:
-        break;
+    const PKMN::Stats &base = unmodified(s);
+    const auto up = [&](int8_t cur, auto set, uint16_t from, uint16_t &to) {
+      const int8_t b = int8_t(std::min(6, cur + amount));
+      set(b);
+      const auto &pair = D::boosts[b + 6];
+      to = uint16_t(std::min<int>(999, int(from) * pair[0] / pair[1]));
+    };
+    switch (reason) {
+    case bk::BoostRage:
+    case bk::BoostAtk:
+      up(
+          a.boosts.atk(), [&](int8_t b) { a.boosts.set_atk(b); }, base.atk,
+          a.stats.atk);
+      if (reason == bk::BoostRage) {
+        // Showdown doesn't re-apply status modifiers after Rage boosts.
+        // Snapshot stats unless this is a failed Rage boost at 999 (which is
+        // immediately followed by an Atk -1 unboost), so a subsequent failed
+        // secondary unboost (e.g. Constrict at spe == 1) won't roll back Rage.
+        const Obs *n = next();
+        const bool failed_999 =
+            n && n->type == ArgType::Boost && ident_player(n->u8(0)) == s &&
+            n->u8(1) == bk::BoostAtk && int(n->u8(2)) - 6 == -1;
+        if (!failed_999)
+          store_stats();
+        return;
       }
-      // the glitch: the foe's paralysis or burn drop again
-      bk::status_modify(uint8_t(side(opp).stored().status),
-                        side(opp).active.stats);
-      return;
+      break;
+    case bk::BoostDef:
+      up(
+          a.boosts.def(), [&](int8_t b) { a.boosts.set_def(b); }, base.def,
+          a.stats.def);
+      break;
+    case bk::BoostSpe:
+      up(
+          a.boosts.spe(), [&](int8_t b) { a.boosts.set_spe(b); }, base.spe,
+          a.stats.spe);
+      break;
+    case bk::BoostSpa:
+      up(
+          a.boosts.spc(), [&](int8_t b) { a.boosts.set_spc(b); }, base.spc,
+          a.stats.spc);
+      break;
+    case bk::BoostEva:
+      a.boosts.set_eva(int8_t(std::min(6, a.boosts.eva() + amount)));
+      break;
+    case bk::BoostAcc:
+      a.boosts.set_acc(int8_t(std::min(6, a.boosts.acc() + amount)));
+      break;
+    default:
+      break;
     }
-    // A drop. Showdown sends no -fail when Rage's boost meets a drop at 999.
+    // the glitch: the foe's paralysis or burn drop again
+    bk::status_modify(uint8_t(side(opp).stored().status),
+                      side(opp).active.stats);
+  }
+
+  void apply_unboost(const Obs &o, uint8_t reason, int by) {
+    const uint8_t s = side_of(o.u8(0));
+    PKMN::ActivePokemon &a = side(s).active;
+    // Showdown sends no -fail when Rage's boost meets a drop at 999.
     if (reason == bk::BoostAtk) {
       if (const Obs *p = prev()) {
         if (p->type == ArgType::Boost && p->u8(1) == bk::BoostRage &&
@@ -1083,12 +1119,12 @@ private:
         }
       }
     }
-    const int by = -amount;
     const PKMN::Stats &base = unmodified(s);
     const auto down = [&](int8_t cur, auto set, uint16_t from, uint16_t &to) {
       const int8_t b = int8_t(std::max(-6, cur - by));
       set(b);
-      to = PKMN::Init::boost(from, b);
+      const auto &pair = D::boosts[b + 6];
+      to = uint16_t(std::max<int>(1, int(from) * pair[0] / pair[1]));
     };
     switch (reason) {
     case bk::BoostAtk:
@@ -1175,10 +1211,15 @@ private:
       hide_click(s);
       break;
     case bk::CantDisable:
-      // the move it chose, named
+      // the move it chose, named (except when Bide is disabled mid-Bide, where
+      // turn 1 selects Bide and later turns select Struggle)
       if (s != player) {
-        sd.last_selected_move = bk::Move(o.u8(2));
-        unshown[s] = false;
+        if (sd.active.volatiles.bide() && bk::Move(o.u8(2)) == bk::Move::Bide) {
+          hide_click(s);
+        } else {
+          sd.last_selected_move = bk::Move(o.u8(2));
+          unshown[s] = false;
+        }
       }
       break;
     default:

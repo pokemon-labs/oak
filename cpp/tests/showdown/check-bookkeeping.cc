@@ -20,14 +20,19 @@
 // and both battles.
 //
 //   check-bookkeeping [GAMES] [SEED] [BANNED,MOVES,...|-] [REASON]
+//   [--force-bind] [--random] [--teams FILE]
 // Also `unshown` (Counter's "maybe desync", 2026-11-24): after every update,
 // the other side's tracked last_selected_move against libpkmn's; a
 // difference with the flag clear is unsound (printed, and failing the run
 // when it changes the move's counterability), and how often the flag is set.
 //
 // BANNED is a comma-separated list of move names as libpkmn spells them
-// (e.g. Wrap,Bind,Clamp,FireSpin), or - for none; with REASON only the
-// mismatches whose reason contains it are printed.
+// (e.g. Mimic,Metronome,MirrorMove,Transform), or - for none; with REASON only
+// the mismatches whose reason contains it are printed. With --force-bind, each
+// team's lead gets a binding move, actives with a legal binding move are forced
+// to click it, and opponents facing one switch 90% of the time so binding PP
+// drains to 0 and triggers 0 -> 63 PP underflows. With --random, each team has
+// 1-6 distinct species, 1-4 moves per mon, and random levels 1-100 (max DVs).
 
 #include <cstdio>
 #include <cstdlib>
@@ -71,20 +76,36 @@ std::vector<PKMN::Data::Move> banned_moves(const char *arg) {
   return out;
 }
 
+bool is_binding(PKMN::Data::Move m) {
+  using enum PKMN::Data::Move;
+  return m == Wrap || m == Bind || m == Clamp || m == FireSpin;
+}
+
 Team test_team(std::mt19937_64 &rng,
-               const std::vector<PKMN::Data::Move> &banned) {
+               const std::vector<PKMN::Data::Move> &banned,
+               bool force_bind = false, bool random_teams = false) {
   std::vector<uint8_t> species(151);
   for (size_t i = 0; i < 151; i++)
     species[i] = uint8_t(i + 1);
   std::shuffle(species.begin(), species.end(), rng);
-  Team team(6);
-  for (size_t i = 0; i < 6; i++) {
+  static constexpr PKMN::Data::Move BINDERS[4] = {
+      PKMN::Data::Move::Wrap, PKMN::Data::Move::Bind, PKMN::Data::Move::Clamp,
+      PKMN::Data::Move::FireSpin};
+  const size_t team_size = random_teams ? (1 + rng() % 6) : 6;
+  Team team(team_size);
+  for (size_t i = 0; i < team_size; i++) {
     Set &s = team[i];
     s.species = PKMN::Data::Species(species[i]);
-    s.level = 100;
+    s.level = random_teams ? uint8_t(1 + rng() % 100) : 100;
     s.moves = {};
+    const size_t n_moves = random_teams ? (1 + rng() % 4) : 4;
     size_t k = 0;
-    while (k < 4) {
+    if (force_bind && i == 0) {
+      const auto b = BINDERS[rng() % 4];
+      if (std::find(banned.begin(), banned.end(), b) == banned.end())
+        s.moves[k++] = b;
+    }
+    while (k < n_moves) {
       const auto m = PKMN::Data::Move(1 + rng() % (MOVE_COUNT - 2));
       bool skip = std::find(banned.begin(), banned.end(), m) != banned.end();
       for (size_t j = 0; j < k; j++)
@@ -176,22 +197,53 @@ std::string battle_string(const PKMN::Battle &b, const PKMN::Durations &d) {
 } // namespace
 
 int main(int argc, char **argv) {
-  const size_t games = argc > 1 ? std::strtoul(argv[1], nullptr, 10) : 1000;
-  std::mt19937_64 rng(argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1);
-  const std::vector<PKMN::Data::Move> banned =
-      banned_moves(argc > 3 && std::string(argv[3]) != "-" ? argv[3] : nullptr);
-  const std::string only = argc > 4 ? argv[4] : "";
+  bool force_bind = false;
+  bool random_teams = false;
+  std::string teams_file;
+  std::vector<const char *> pos;
+  for (int i = 1; i < argc; i++) {
+    if (std::string(argv[i]) == "--force-bind")
+      force_bind = true;
+    else if (std::string(argv[i]) == "--random")
+      random_teams = true;
+    else if (std::string(argv[i]) == "--teams" && i + 1 < argc)
+      teams_file = argv[++i];
+    else
+      pos.push_back(argv[i]);
+  }
+  const size_t games =
+      pos.size() > 0 ? std::strtoul(pos[0], nullptr, 10) : 1000;
+  std::mt19937_64 rng(pos.size() > 1 ? std::strtoull(pos[1], nullptr, 10) : 1);
+  const std::vector<PKMN::Data::Move> banned = banned_moves(
+      pos.size() > 2 && std::string(pos[2]) != "-" ? pos[2] : nullptr);
+  const std::string only = pos.size() > 3 ? pos[3] : "";
+  std::vector<Team> pool;
+  if (!teams_file.empty()) {
+    size_t parse_errors = 0;
+    pool = load_any_teams(teams_file, parse_errors);
+    if (pool.empty()) {
+      std::printf("no teams loaded from %s\n", teams_file.c_str());
+      return 1;
+    }
+  }
   std::map<std::string, size_t> reasons;
-  size_t failed = 0, updates = 0, printed = 0;
+  size_t failed = 0, updates = 0, printed = 0, underflows = 0;
   // `unshown` against the truth, per (update, view)
   size_t views_n = 0, sel_diff = 0, sel_unflagged = 0, counter_unflagged = 0,
          flagged = 0, flagged_same = 0, flagged_live = 0, printed_unshown = 0;
   for (size_t g = 0; g < games; g++) {
-    const Team t1 = test_team(rng, banned), t2 = test_team(rng, banned);
+    const Team t1 = pool.empty()
+                        ? test_team(rng, banned, force_bind, random_teams)
+                        : pool[rng() % pool.size()];
+    const Team t2 = pool.empty()
+                        ? test_team(rng, banned, force_bind, random_teams)
+                        : pool[rng() % pool.size()];
     pkmn_gen1_battle b = init_battle(rng(), t1, t2);
     PKMN::Durations truth_d{};
-    Bookkeeping bks[2] = {Bookkeeping(0, {6, 6}, PKMN::view(b).sides[0]),
-                          Bookkeeping(1, {6, 6}, PKMN::view(b).sides[1])};
+    const std::array<uint8_t, 2> sizes = {uint8_t(t1.size()),
+                                          uint8_t(t2.size())};
+    Bookkeeping bks[2] = {Bookkeeping(0, sizes, PKMN::view(b).sides[0]),
+                          Bookkeeping(1, sizes, PKMN::view(b).sides[1])};
     View views[2] = {View{0}, View{1}};
     Binds binds;
     std::array<uint8_t, LOG_SIZE> buf{};
@@ -212,6 +264,22 @@ int main(int argc, char **argv) {
         bks[p].chose(sel[p]);
       const PKMN::Battle before = PKMN::view(b);
       const pkmn_result r = pkmn_gen1_battle_update(&b, c[0], c[1], &options);
+      {
+        const PKMN::Battle &after = PKMN::view(b);
+        for (uint8_t p = 0; p < 2; p++) {
+          if (before.sides[p].order[0] != after.sides[p].order[0])
+            continue;
+          for (int j = 0; j < 4; j++) {
+            if (before.sides[p].active.moves[j].id != PKMN::Data::Move::None &&
+                before.sides[p].active.moves[j].id ==
+                    after.sides[p].active.moves[j].id &&
+                before.sides[p].active.moves[j].pp == 0 &&
+                after.sides[p].active.moves[j].pp == 63) {
+              underflows++;
+            }
+          }
+        }
+      }
       binds.update(before, PKMN::view(b));
       truth_d = std::bit_cast<PKMN::Durations>(
           *pkmn_gen1_battle_options_chance_durations(&options));
@@ -318,19 +386,64 @@ int main(int argc, char **argv) {
       }
       if (pkmn_result_type(r))
         break;
-      // uniform over Showdown's choices, played as libpkmn's
+      // uniform over Showdown's choices (or force-bind), played as libpkmn's
       for (uint8_t p = 0; p < 2; p++) {
         std::array<pkmn_choice, MAX_CHOICES> shown{};
         const uint8_t k = showdown_choices(rq[p], shown.data());
-        const pkmn_choice option = shown[rng() % k];
+        pkmn_choice option = shown[rng() % k];
+        if (force_bind && rq[p].kind == RequestData::Move_) {
+          // Prefer clicking a legal binding move if our active has one.
+          pkmn_choice bind_opt = 0;
+          if (!rq[p].active.locked) {
+            for (uint8_t i = 0; i < k; i++) {
+              if (choice_type(shown[i]) == PKMN_CHOICE_MOVE) {
+                const uint8_t d = choice_data(shown[i]);
+                if (d >= 1 && d <= 4 &&
+                    is_binding(rq[p].active.moves[d - 1].id)) {
+                  bind_opt = shown[i];
+                  break;
+                }
+              }
+            }
+          } else if (is_binding(rq[p].active.moves[0].id)) {
+            for (uint8_t i = 0; i < k; i++) {
+              if (choice_type(shown[i]) == PKMN_CHOICE_MOVE) {
+                bind_opt = shown[i];
+                break;
+              }
+            }
+          }
+          if (bind_opt) {
+            option = bind_opt;
+          } else {
+            // If foe is binding or has a binding move, switch 90% of the time
+            // to drain binding PP and trigger 0 -> 63 underflow, while staying
+            // in 10% of the time to test multi-turn continuations & silent
+            // ends.
+            const PKMN::Side &foe = PKMN::view(b).sides[1 - p];
+            bool foe_has_bind = foe.active.volatiles.binding();
+            for (int j = 0; j < 4 && !foe_has_bind; j++)
+              foe_has_bind |= is_binding(foe.active.moves[j].id);
+            if (foe_has_bind && (rng() % 10) != 0) {
+              std::array<pkmn_choice, MAX_CHOICES> sw{};
+              uint8_t nsw = 0;
+              for (uint8_t i = 0; i < k; i++) {
+                if (choice_type(shown[i]) == PKMN_CHOICE_SWITCH)
+                  sw[nsw++] = shown[i];
+              }
+              if (nsw > 0)
+                option = sw[rng() % nsw];
+            }
+          }
+        }
         c[p] = engine_choice(option, {opts[p].data(), n[p]});
         sel[p] = bks[p].selected(rq[p], option);
       }
     }
   }
-  std::printf(
-      "check_bookkeeping: %zu games, %zu updates: %zu games mismatched\n",
-      games, updates, failed);
+  std::printf("check_bookkeeping: %zu games, %zu updates, %zu PP underflows: "
+              "%zu games mismatched\n",
+              games, updates, underflows, failed);
   std::vector<std::pair<size_t, std::string>> sorted;
   for (const auto &[r, k] : reasons)
     sorted.push_back({k, r});
