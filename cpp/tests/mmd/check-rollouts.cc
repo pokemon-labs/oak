@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
         if (!bd.needs_choice(p) || bd.n_option[p] < 2 || decision++ % every)
           continue;
         ro.clear();
-        ro.add(p, bd.bk[p], bd.history[p], bd.after[p], bd.request[p],
+        ro.add(p, bd.bk, bd.pub_slots(p), bd.history, bd.after, bd.request[p],
                {bd.option[p].data(), bd.n_option[p]}, bd.binds, worlds, reps,
                depth, rng());
         ro.start(rng());

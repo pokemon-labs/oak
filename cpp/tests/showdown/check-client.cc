@@ -374,11 +374,10 @@ struct Game {
         0) {
       return fail("bookkeeping: durations");
     }
-    if (want.unshown != got.unshown || want.teamsize != got.teamsize ||
-        want.raw_count != got.raw_count ||
-        std::memcmp(&want.raw_history, &got.raw_history,
-                    sizeof(want.raw_history)) != 0)
-      return fail("bookkeeping: unshown, teamsize, or raw_history");
+    if (want.unshown != got.unshown || want.teamsize != got.teamsize)
+      return fail("bookkeeping: unshown or teamsize");
+    if (c.pub_slots() != d.pub_slots(p))
+      return fail("pub_slots mismatch");
     const auto &h = d.history;
     const auto &ch = c.history();
     if (h.size() != ch.size()) {

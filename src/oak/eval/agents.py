@@ -295,6 +295,47 @@ class Pi4Agent:
         )
 
 
+class Rby5Agent:
+    """An rby5 stateless bidirectional net: samples from `env.rby5_obs()`."""
+
+    def __init__(self, net, device, amp=True, greedy=False):
+        self.net, self.dev, self.amp, self.greedy = (
+            net,
+            torch.device(device),
+            amp,
+            greedy,
+        )
+
+    def start(self, battles):
+        pass
+
+    @torch.no_grad()
+    def act(self, env, obs, rows):
+        from oak.nn.rby5 import safe_policy_probs
+
+        o = env.rby5_obs()
+        u8 = torch.from_numpy(np.ascontiguousarray(o["u8"][rows])).to(self.dev)
+        i16 = torch.from_numpy(np.ascontiguousarray(o["i16"][rows])).to(self.dev)
+        legal = torch.from_numpy(np.ascontiguousarray(o["legal"][rows])).to(self.dev)
+        with torch.autocast(
+            self.dev.type, torch.bfloat16, enabled=self.amp and self.dev.type == "cuda"
+        ):
+            logits, _ = self.net(u8, i16, legal)
+        _, _, p = safe_policy_probs(logits, legal)
+        if self.greedy:
+            a = logits.float().argmax(dim=-1)
+        else:
+            a = torch.multinomial(p, 1).squeeze(-1)
+        a_np = a.cpu().numpy().astype(np.int64)
+        ch = np.where(
+            a_np < 4, ((a_np + 1) << 2) | MOVE, ((a_np - 2) << 2) | SWITCH
+        ).astype(np.uint8)
+        matches = obs["choices"][rows] == ch[:, None]
+        if not matches.any(axis=1).all():
+            raise RuntimeError("Rby5Agent picked an action absent from obs['choices']")
+        return matches.argmax(axis=1).astype(np.uint8)
+
+
 class ShowdownEvalAgent:
     """Wraps a Showdown-view agent to match the (env, obs, rows) pi4 eval interface."""
 
@@ -309,8 +350,9 @@ class ShowdownEvalAgent:
 
 
 def make_pi4_eval_agent(name, device, seed=0, amp=True):
-    """ "random", "maxdamage", or a checkpoint (EMA): pi4 or Showdown-view net."""
+    """ "random", "maxdamage", or a checkpoint (EMA): pi4, rby5, or Showdown-view net."""
     from oak.nn import pi4 as pi4net
+    from oak.nn import rby5 as rby5net
 
     if name in ("random", "maxdamage"):
         return ShowdownEvalAgent(make_agent(name, device, seed, amp))
@@ -319,6 +361,8 @@ def make_pi4_eval_agent(name, device, seed=0, amp=True):
     ]["size"]
     if pi4net.is_pi4(size):
         return Pi4Agent(pi4net.load_net(name, device), device, amp)
+    if rby5net.is_rby5(size):
+        return Rby5Agent(rby5net.load_net(name, device), device, amp)
     return ShowdownEvalAgent(make_agent(name, device, seed, amp))
 
 

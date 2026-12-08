@@ -22,7 +22,6 @@ namespace Search::MMD {
 
 using Determinize::Guess;
 using Determinize::Pool;
-using Determinize::Seen;
 using Encode::Tokens::encode;
 using Encode::Tokens::encode_state;
 using Encode::Tokens::REQUEST_FIELDS;
@@ -75,6 +74,7 @@ struct Rollout {
 struct JointType {
   uint32_t root;
   uint8_t side;      // 0 ours, 1 the foe's
+  uint8_t viewer;    // absolute player id (0 P1, 1 P2)
   bool real = false; // A0: our real team, the real actor's cache
   Guess guess;
   // its summaries before the root decision (none for A0)
@@ -134,6 +134,7 @@ public:
   void clear_rollouts() { rollouts_.clear(); }
 
   size_t add(uint8_t p, const Bookkeeping &now,
+             std::span<const uint8_t, 6> our_pub_slots,
              std::span<const std::vector<Obs>> updates,
              std::span<const Bookkeeping> after, const RequestData &request,
              std::span<const pkmn_choice> options, const Binds &binds,
@@ -152,7 +153,8 @@ public:
     roots_.push_back(r);
     nows_.push_back(now);
     std::mt19937_64 rng(seed);
-    Sampler sampler(pool_, now);
+    const uint8_t foe = uint8_t(1 - p);
+    Sampler sampler(pool_, now, foe);
     std::vector<Guess> guesses(worlds);
     std::vector<uint64_t> seeds(worlds);
     for (uint32_t w = 0; w < worlds; w++) {
@@ -162,9 +164,9 @@ public:
     std::vector<Sample> samples(worlds);
 #pragma omp parallel for schedule(dynamic) num_threads(threads_)
     for (uint32_t w = 0; w < worlds; w++)
-      samples[w] = sampler.sample(guesses[w], updates, after, seeds[w]);
+      samples[w] = sampler.sample(guesses[w], request, our_pub_slots, updates,
+                                  after, seeds[w]);
 
-    const uint8_t foe = 1 - p;
     const pkmn_choice_kind ours = choice_kind(request);
     const uint16_t turn = now.battle.turn;
     for (uint32_t w = 0; w < worlds; w++) {
@@ -194,6 +196,7 @@ public:
   }
 
   size_t add_joint(uint8_t p, const Bookkeeping &now,
+                   std::span<const uint8_t, 6> our_pub_slots,
                    std::span<const std::vector<Obs>> updates,
                    std::span<const Bookkeeping> after,
                    const RequestData &request,
@@ -202,12 +205,12 @@ public:
                    const Guess *fixed = nullptr) {
     assert(a >= 1 && b >= 1 && options.size() >= 1 &&
            options.size() <= MAX_CHOICES);
-    const uint8_t foe = 1 - p;
+    const uint8_t foe = uint8_t(1 - p);
     const size_t root = joints_.size();
     joints_.push_back({p, a, b, uint32_t(types_.size()), choice_kind(request),
                        binds, now.battle.turn, depth});
     std::mt19937_64 rng(seed);
-    Sampler foes(pool_, now);
+    Sampler foes(pool_, now, foe);
     std::vector<Guess> gb(b);
     std::vector<uint64_t> seeds(b);
     for (uint8_t k = 0; k < b; k++) {
@@ -217,29 +220,29 @@ public:
     std::vector<Sample> samples(b);
 #pragma omp parallel for schedule(dynamic) num_threads(threads_)
     for (uint8_t k = 0; k < b; k++)
-      samples[k] = foes.sample(gb[k], updates, after, seeds[k], false);
-    // our side as the foe has seen it is the same in every world
-    Sampler ours(pool_, samples[0].foe);
-    const Seen &seen = samples[0].seen;
+      samples[k] = foes.sample(gb[k], request, our_pub_slots, updates, after,
+                               seeds[k], false);
+    // our side as the foe has seen it is already in purely-public `now`
+    Sampler ours(pool_, now, p);
     std::vector<Guess> ga(a);
     for (uint8_t k = 1; k < a; k++)
       ga[k] = ours.guess(rng);
     std::vector<History> histories(a);
 #pragma omp parallel for schedule(dynamic) num_threads(threads_)
     for (uint8_t k = 1; k < a; k++)
-      histories[k] = ours.own(ga[k], seen, updates, after);
+      histories[k] = ours.own(ga[k], updates, after);
 
     const PKMN::Battle &w0 = PKMN::view(samples[0].battle);
+    const PKMN::Side &real_ours = w0.sides[p];
     for (uint8_t k = 0; k < a; k++) {
       JointType &t = types_.emplace_back();
       t.root = uint32_t(root);
       t.side = 0;
+      t.viewer = p;
       t.real = k == 0;
       t.guess = ga[k];
-      t.ours = k == 0 ? now.battle.sides[p]
-                      : ours.own_side(now.battle.sides[p], seen, ga[k]);
+      t.ours = k == 0 ? real_ours : ours.own_side(ga[k], &real_ours);
       t.bk = now;
-      t.bk.battle.sides[p] = t.ours;
       t.kind = joints_[root].kind;
       t.prefill.root = uint32_t(root);
       t.prefill.source = t.guess.source;
@@ -264,10 +267,11 @@ public:
       JointType &t = types_.emplace_back();
       t.root = uint32_t(root);
       t.side = 1;
+      t.viewer = foe;
       t.guess = s.guess;
       t.world = PKMN::view(s.battle);
       t.durations = s.durations;
-      t.bk = s.foe;
+      t.bk = now;
       const PKMN::Battle &w = t.world;
       t.kind = w.sides[foe].stored().hp == 0 ? PKMN_CHOICE_SWITCH
                : w.sides[p].stored().hp == 0 ? PKMN_CHOICE_PASS
@@ -329,13 +333,11 @@ public:
         const Sample &w = samples_[r.world];
         BattleData &d = battles_[i];
         d.track = state_;
-        const Bookkeeping bks[2] = {root.player == 0 ? now_of(r) : w.foe,
-                                    root.player == 0 ? w.foe : now_of(r)};
         auto durations = std::bit_cast<pkmn_gen1_chance_durations>(w.durations);
         pkmn_gen1_battle b = w.battle;
         PKMN::view(b).rng =
             PKMN::view(w.battle).rng + i * 0x9E3779B97F4A7C15ull;
-        d.resume(b, durations, kinds_[r.world], binds_[r.world], bks);
+        d.resume(b, durations, kinds_[r.world], binds_[r.world], &now_of(r));
         d.chunk[1 - root.player] = first_chunk_[r.world];
         const uint8_t p = root.player;
         const pkmn_choice c = root.options[r.action];
@@ -457,11 +459,10 @@ private:
     pkmn_gen1_battle b = std::bit_cast<pkmn_gen1_battle>(w);
     auto durations = std::bit_cast<pkmn_gen1_chance_durations>(B.durations);
     MCTS::randomize_hidden_variables(b, durations);
-    const Bookkeeping bks[2] = {p == 0 ? A.bk : B.bk, p == 0 ? B.bk : A.bk};
     std::array<pkmn_choice_kind, 2> kinds;
     kinds[p] = J.kind;
     kinds[foe] = B.kind;
-    d.resume(b, durations, kinds, J.binds, bks);
+    d.resume(b, durations, kinds, J.binds, &A.bk);
     d.chunk[p] = A.first;
     d.chunk[foe] = B.first;
     const auto same = [&](const JointType &t, uint8_t q) {
@@ -557,7 +558,7 @@ private:
           if (state_) {
             const size_t st = sh.states.size();
             sh.states.resize(st + STATE_FIELDS);
-            encode_state(d.bk[p], &sh.states[st]);
+            encode_state(d.bk, p, &sh.states[st]);
           }
           d.asked[p] = true;
           sh.decisions.push_back(x);

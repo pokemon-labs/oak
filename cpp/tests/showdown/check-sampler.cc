@@ -306,12 +306,10 @@ int main(int argc, char **argv) {
     SelfPlay sp;
     sp.track = true;
     sp.reset(init_battle(rng(), teams[0], teams[1]));
-    std::vector<Bookkeeping> after[2];
+    std::vector<Bookkeeping> after;
     std::vector<RequestData> requests[2];
     for (int step = 0; step < 2000 && !sp.over(); step++) {
-      for (uint8_t p = 0; p < 2; p++) {
-        after[p].push_back(sp.bk[p]);
-      }
+      after.push_back(sp.bk);
       for (uint8_t p = 0; p < 2; p++) {
         if (sp.needs_choice(p)) {
           requests[p].push_back(sp.request[p]);
@@ -321,34 +319,45 @@ int main(int argc, char **argv) {
         if (!sp.needs_choice(p) || decision++ % every) {
           continue;
         }
-        const uint8_t foe = 1 - p;
-        Sampler sampler(pool, sp.bk[p]);
+        const uint8_t foe = uint8_t(1 - p);
+        const auto ps = sp.pub_slots(p);
+        Sampler sampler(pool, sp.bk, foe);
         count("decisions");
         if (!outside && !sampler.matches(ti[foe])) {
           count("true team not among the matches");
         }
         count("matching teams", sampler.matches());
 
-        const Guess truth = true_guess(sp.bk[p], sp.state().sides[foe]);
+        const Guess truth = true_guess(sp.bk, foe, sp.state().sides[foe]);
         Rebuilt rebuilt(foe);
-        const World s =
-            sampler.world(truth, sp.history[p], after[p], rng(), true, rebuilt);
+        const World s = sampler.world(truth, sp.request[p], ps, sp.history,
+                                      after, rng(), true, rebuilt);
         compare(rebuilt.requests, requests[foe]);
         count("inconsistent (truth)", rebuilt.check(s));
 
-        // our side as the foe has seen it, and our true sets by party slot
-        Sampler ours(pool, s.foe);
+        // our side as the foe has seen it (purely public in sp.bk)
+        Sampler ours(pool, sp.bk, p);
         if (!outside && !ours.matches(ti[p])) {
           count("own: true team not among the matches");
         }
         count("own: matching teams", ours.matches());
-        Guess mine;
-        for (size_t j = 0; j < teams[p].size() && j < 6; j++) {
-          mine.sets[j] = teams[p][j];
+        const Guess mine = true_guess(sp.bk, p, sp.state().sides[p]);
+        const PKMN::Side &real = PKMN::view(s.battle).sides[p];
+        const PKMN::Side back = ours.own_side(mine, &real);
+        bool side_off = false;
+        for (uint8_t pos = 0; pos < 6; pos++) {
+          const uint8_t k = real.order[pos];
+          if (k >= 1 && k <= 6 &&
+              sp.bk.battle.sides[p].pokemon[k - 1].species !=
+                  PKMN::Data::Species::None) {
+            if (back.order[pos] != k ||
+                back.pokemon[k - 1].species != real.pokemon[k - 1].species ||
+                back.pokemon[k - 1].hp != real.pokemon[k - 1].hp) {
+              side_off = true;
+            }
+          }
         }
-        const PKMN::Side &real = sp.bk[p].battle.sides[p];
-        const PKMN::Side back = ours.own_side(real, s.seen, mine);
-        if (std::memcmp(&back, &real, sizeof(PKMN::Side))) {
+        if (side_off) {
           count("own: side differs");
         }
 
@@ -358,8 +367,8 @@ int main(int argc, char **argv) {
                 : guess.source == Guess::FromSets ? "draw: from sets"
                                                   : "draw: random moves");
           Rebuilt r(foe);
-          const World w =
-              sampler.world(guess, sp.history[p], after[p], rng(), true, r);
+          const World w = sampler.world(guess, sp.request[p], ps, sp.history,
+                                        after, rng(), true, r);
           count("inconsistent (draws)", r.check(w));
           play_out(w, p, sp, rng);
         }

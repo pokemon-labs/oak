@@ -231,7 +231,7 @@ def returns_and_advantages(
     its scale. Returns (returns [N, 3], advantages [N]), on `device` (the
     pi trainer's --gae gpu; the default, the CPU, is the original path)."""
     G, T = len(data.length), int(data.length.max())
-    N = len(data.n)
+    N = len(data.value)
     d = torch.device(device)
     pos = torch.from_numpy(np.arange(N) - np.repeat(data.start, data.length)).to(d)
     row = torch.from_numpy(np.repeat(np.arange(G), data.length)).to(d)

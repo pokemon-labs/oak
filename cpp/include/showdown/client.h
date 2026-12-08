@@ -297,6 +297,20 @@ public:
   // Choice `i` is sent. Returns its text.
   std::string choose(uint8_t i) { return choice(i); }
 
+  // Showdown choice text for fixed rby5 action slot `a` (0..3 = move 1..4,
+  // 4..8 = switch 2..6).
+  std::string choice_action(uint8_t a) const {
+    if (a >= 9)
+      throw std::out_of_range("choice_action");
+    std::string s = "/choose ";
+    if (a < 4)
+      s += "move " + std::to_string(a + 1);
+    else
+      s += "switch " + std::to_string(a - 2);
+    return rqid >= 0 ? s + "|" + std::to_string(rqid) : s;
+  }
+  std::string choose_action(uint8_t a) { return choice_action(a); }
+
   uint8_t viewer() const { return viewer_; }
 
   // Whether choice `i` of the last request names only what the log has
@@ -320,6 +334,19 @@ public:
   }
 
   const Names &names() const { return names_; }
+  // Maps each slot i of `req.side[i]` (0..req.size-1) to its 1..6 first-
+  // appearance slot in `bookkeeping().battle.sides[viewer()]` (0 if unseen).
+  uint8_t pub_slot(uint8_t req_slot) const {
+    if (req_slot >= req.size)
+      return 0;
+    return pub_view_.number[viewer_][party_[req_slot] + 1];
+  }
+  std::array<uint8_t, 6> pub_slots() const {
+    std::array<uint8_t, 6> out{};
+    for (uint8_t i = 0; i < req.size; i++)
+      out[i] = pub_view_.number[viewer_][party_[i] + 1];
+    return out;
+  }
   // The bookkeeping now, each update's messages and the bookkeeping after
   // it (for the determinizer).
   const Bookkeeping &bookkeeping() const { return bk_; }

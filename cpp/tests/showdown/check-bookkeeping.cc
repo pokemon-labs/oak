@@ -22,8 +22,7 @@
 // Also `unshown` (Counter's "maybe desync", 2026-11-24): after every update,
 // each side's tracked last_selected_move against libpkmn's; a difference with
 // the flag clear is unsound (printed, and failing the run when it changes the
-// move's counterability), and how often the flag is set. Also checks the
-// 32-update raw action history ring buffer invariants.
+// move's counterability), and how often the flag is set.
 //
 // BANNED is a comma-separated list of move names as libpkmn spells them
 // (e.g. Mimic,Metronome,MirrorMove,Transform), or - for none; with REASON only
@@ -326,39 +325,6 @@ int main(int argc, char **argv) {
                 p ? pkmn_result_p2(r) : pkmn_result_p1(r);
             rq[p] = request_data(PKMN::view(b), p, kind,
                                  binds.of(PKMN::view(b), p));
-          }
-        }
-        // Check raw_history ring buffer invariants.
-        const size_t expected_hist =
-            std::min<size_t>(size_t(turn), Bookkeeping::HISTORY_CAP);
-        if (bk.history_size() != expected_hist) {
-          bad = true;
-          failed++;
-          reasons["raw_history size mismatch"]++;
-        } else if (expected_hist > 0) {
-          const RawUpdate &ru = bk.recent(0);
-          if (ru.moved_first > 2) {
-            bad = true;
-            failed++;
-            reasons["raw_history invalid moved_first"]++;
-          }
-          for (uint8_t s = 0; s < 2 && !bad; s++) {
-            const SideAction &sa = ru.side[s];
-            const bool needs_actor = sa.kind == ActionKind::Move ||
-                                     sa.kind == ActionKind::Switch ||
-                                     sa.kind == ActionKind::UnrevealedMove;
-            if (needs_actor && sa.actor_species == 0) {
-              bad = true;
-              failed++;
-              reasons["raw_history missing actor_species"]++;
-            }
-            if ((sa.kind == ActionKind::Move || sa.kind == ActionKind::Switch ||
-                 sa.kind == ActionKind::ForceSwitch) &&
-                sa.payload == 0) {
-              bad = true;
-              failed++;
-              reasons["raw_history missing payload"]++;
-            }
           }
         }
         for (uint8_t f = 0; f < 2; f++) {

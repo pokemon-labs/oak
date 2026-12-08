@@ -34,7 +34,7 @@ public:
   // The bookkeeping state now, STATE_FIELDS int16s.
   std::array<int16_t, Encode::Tokens::STATE_FIELDS> state() const {
     std::array<int16_t, Encode::Tokens::STATE_FIELDS> out{};
-    Encode::Tokens::encode_state(bookkeeping(), out.data());
+    Encode::Tokens::encode_state(bookkeeping(), viewer(), out.data());
     return out;
   }
 

@@ -1,6 +1,6 @@
-// History sampler for MMD rollout search: thin tokenizing visitors over
-// Determinize::Sampler::world (foe's history) and Determinize::Sampler::own
-// (our own history under a resampled type).
+// History sampler for legacy causal (rby4) MMD rollout search: thin tokenizing
+// visitors over Determinize::Sampler::world (foe's history) and
+// Determinize::Sampler::walk (our own history under a resampled type).
 
 #pragma once
 
@@ -32,22 +32,24 @@ public:
   using Determinize::Sampler::Sampler;
 
   Sample sample(const Determinize::Guess &g,
+                const Showdown::RequestData &our_req,
+                std::span<const uint8_t, 6> our_pub_slots,
                 std::span<const std::vector<Showdown::Obs>> updates,
                 std::span<const Showdown::Bookkeeping> after, uint64_t seed,
                 bool randomize = true) const {
     Sample out;
     Visit visit{out, foe()};
-    static_cast<Determinize::World &>(out) =
-        world(g, updates, after, seed, randomize, visit);
+    static_cast<Determinize::World &>(out) = world(
+        g, our_req, our_pub_slots, updates, after, seed, randomize, visit);
     return out;
   }
 
-  History own(const Determinize::Guess &g, const Determinize::Seen &seen,
+  History own(const Determinize::Guess &g,
               std::span<const std::vector<Showdown::Obs>> updates,
               std::span<const Showdown::Bookkeeping> after) const {
     History out;
-    Visit visit{out, foe()};
-    Determinize::Sampler::own(g, seen, updates, after, visit);
+    Visit visit{out, target()};
+    Determinize::Sampler::walk(g, updates, after, visit);
     return out;
   }
 

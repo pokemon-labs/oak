@@ -249,35 +249,12 @@ inline uint16_t calc_damage(const PKMN::Side &att, const PKMN::Side &def,
 
 namespace D = PKMN::Data;
 
-enum class ActionKind : uint8_t {
-  None = 0,
-  Move = 1,
-  Switch = 2,
-  ForceSwitch = 3,
-  Pass = 4,
-  UnrevealedMove = 5,
-};
-
-struct SideAction {
-  uint8_t actor_species = 0; // active species taking the action; 0 if PASS/None
-  ActionKind kind = ActionKind::None;
-  uint8_t payload =
-      0; // Move ID for Move; incoming Species for Switch/ForceSwitch
-};
-
-struct RawUpdate {
-  std::array<SideAction, 2> side{};
-  uint8_t moved_first = 0; // 0 = none/N/A, 1 = P1, 2 = P2
-};
-
 // Purely public Gen 1 battle bookkeeping: tracks everything publicly
 // observable from the shared battle log for BOTH sides symmetrically (first-
 // appearance numbering 1..6, %-estimated HP, revealed moves & exact PP with u6
 // wrap, boosts/stats, volatiles, count-up durations, last-move / unshown
-// Counter-desync state), plus a 32-update ring buffer of raw actions.
+// Counter-desync state).
 struct Bookkeeping {
-  static constexpr size_t HISTORY_CAP = 32;
-
   std::array<uint8_t, 2> teamsize{};
   PKMN::Battle battle{};
   PKMN::Durations durations{};
@@ -289,21 +266,9 @@ struct Bookkeeping {
   // line showed, so last_selected_move here may not match libpkmn's. Tracked
   // symmetrically for both sides.
   std::array<bool, 2> unshown{};
-  // Ring buffer of the most recent 32 public updates (excluding turn-0 leads).
-  std::array<RawUpdate, HISTORY_CAP> raw_history{};
-  uint32_t raw_count = 0;
 
   Bookkeeping() = default;
   explicit Bookkeeping(std::array<uint8_t, 2> sizes) : teamsize(sizes) {}
-
-  size_t history_size() const {
-    return std::min<size_t>(raw_count, HISTORY_CAP);
-  }
-  // `ago = 0` is the most recent update, `ago = history_size() - 1` the oldest.
-  const RawUpdate &recent(size_t ago) const {
-    assert(ago < history_size());
-    return raw_history[(raw_count - 1 - ago) % HISTORY_CAP];
-  }
 
   // One update's messages; `history` the earlier updates' (unused: every
   // rule here reads its own update).
@@ -312,13 +277,9 @@ struct Bookkeeping {
     msgs = obs;
     acted = {};
     start_alive = {};
-    start_species = {};
-    cur_update = {};
     for (uint8_t s = 0; s < 2; s++) {
       const PKMN::Side &sd = side(s);
       start_alive[s] = sd.order[0] != 0 && sd.pokemon[sd.order[0] - 1].hp > 0;
-      if (start_alive[s])
-        start_species[s] = uint8_t(sd.active.species);
     }
     store_stats();
     for (i = 0; i < obs.size(); i++)
@@ -331,23 +292,6 @@ struct Bookkeeping {
           hide_click(s);
       }
     }
-    // Record raw update (skip turn-0 initial lead switches).
-    if (started) {
-      for (uint8_t s = 0; s < 2; s++) {
-        if (cur_update.side[s].kind == ActionKind::None) {
-          if (start_alive[0] && start_alive[1]) {
-            cur_update.side[s] = {start_species[s], ActionKind::UnrevealedMove,
-                                  0};
-          } else {
-            cur_update.side[s] = {0, ActionKind::Pass, 0};
-          }
-        }
-      }
-      raw_history[raw_count % HISTORY_CAP] = cur_update;
-      raw_count++;
-    } else {
-      started = true;
-    }
   }
 
 private:
@@ -357,25 +301,11 @@ private:
   // this update (for `unshown`).
   std::array<bool, 2> acted{};
   std::array<bool, 2> start_alive{};
-  std::array<uint8_t, 2> start_species{};
-  RawUpdate cur_update{};
-  bool started = false;
   // The move each side's log line shows while its binding move goes on.
   std::array<bk::Move, 2> bind_shown{};
   // The Metronome or Mirror Move that called each side's current lock, or
   // None.
   std::array<bk::Move, 2> via{};
-
-  void note_action(uint8_t s, ActionKind kind, uint8_t payload,
-                   bool counts_order = true) {
-    if (cur_update.side[s].kind != ActionKind::None)
-      return;
-    const uint8_t actor =
-        kind == ActionKind::ForceSwitch ? 0 : start_species[s];
-    cur_update.side[s] = {actor, kind, payload};
-    if (counts_order && cur_update.moved_first == 0)
-      cur_update.moved_first = uint8_t(s + 1);
-  }
 
   uint8_t side_of(uint8_t id) const { return ident_player(id); }
   PKMN::Side &side(uint8_t s) { return battle.sides[s]; }
@@ -683,9 +613,6 @@ private:
   void switch_in(const Obs &o) {
     const uint8_t s = side_of(o.u8(0)), opp = 1 - s;
     acted[s] = true;
-    note_action(s,
-                start_alive[s] ? ActionKind::Switch : ActionKind::ForceSwitch,
-                o.u8(1), start_alive[s]);
     const uint8_t k =
         ident_slot(o.u8(0)); // party position (ours) or number (theirs)
     PKMN::Side &sd = side(s);
@@ -800,7 +727,6 @@ private:
     case bk::DmgConfusion:
       hide_click(s);
       acted[s] = true;
-      note_action(s, ActionKind::UnrevealedMove, 0);
       before_move(s, Why::Confusion);
       store_stats();
       break;
@@ -834,10 +760,8 @@ private:
     const bool from_caller = from_metronome || from_mirror;
     // A move Metronome or Mirror Move calls is the same action as the call.
     // Locked/semi-locked continuations (`from_self`) are a new turn's action.
-    if (!from_caller) {
-      note_action(s, ActionKind::Move, uint8_t(m));
+    if (!from_caller)
       before_move(s);
-    }
     // Moving shows it wasn't recharging (a flinch can clear it unseen).
     v.set_recharging(false);
     store_stats();
@@ -1180,7 +1104,6 @@ private:
       // waking up takes the turn: its click (Fight) never shows
       hide_click(s);
       acted[s] = true;
-      note_action(s, ActionKind::UnrevealedMove, 0);
       before_move(s);
       store_stats();
     }
@@ -1193,7 +1116,6 @@ private:
     PKMN::Duration &d = dur(s);
     Why why = Why::None;
     acted[s] = true;
-    note_action(s, ActionKind::UnrevealedMove, 0);
     switch (o.u8(1)) {
     case bk::CantParalysis:
     case bk::CantFlinch:
@@ -1269,7 +1191,6 @@ private:
       break;
     case bk::ActBide:
       acted[s] = true;
-      note_action(s, ActionKind::Move, uint8_t(bk::Move::Bide));
       // When Bide is disabled or all moves are out of PP during Bide, libpkmn
       // selects Struggle silently without a Move line.
       hide_click(s);
@@ -1390,7 +1311,6 @@ private:
     case bk::EndBide:
     case bk::EndBideSilent:
       acted[s] = true;
-      note_action(s, ActionKind::Move, uint8_t(bk::Move::Bide));
       hide_click(s);
       before_move(s, Why::Bide);
       store_stats();

@@ -139,29 +139,31 @@ std::vector<int> engine_choices(const Client &c, const pkmn_gen1_battle &b) {
   return out;
 }
 
-// A Sampler on a client's bookkeeping (now), and the client, whose history
-// a world walks.
+// A Sampler on a client's purely-public bookkeeping (now), and the client,
+// whose request and pub_slots provide our private side.
 struct PySampler {
   const Client &client;
   Sampler sampler;
   PySampler(const Pool &pool, const Client &c)
-      : client(c), sampler(pool, c.bookkeeping()) {}
+      : client(c), sampler(pool, c.bookkeeping(), uint8_t(1 - c.viewer())) {}
 };
 
-// A world, with our real side (for our own types) and whose it is.
+// A world, with a snapshot of the public bookkeeping and our real private side
+// (for counterfactual own types).
 struct PyWorld {
   World world;
-  PKMN::Side real; // our side as our bookkeeping has it
+  Showdown::Bookkeeping bk;
+  PKMN::Side real;
   uint8_t us;
 };
 
-// Guesses at our own side as the foe could see it: a Sampler on a world's
-// foe Bookkeeping (World::foe), for types of our own.
+// Guesses at our own side as the foe could see it: a Sampler on the shared
+// public bookkeeping for our own side.
 struct PyOwn {
   const PyWorld &world;
   Sampler sampler;
   PyOwn(const Pool &pool, const PyWorld &w)
-      : world(w), sampler(pool, w.world.foe) {}
+      : world(w), sampler(pool, w.bk, w.us) {}
 };
 
 } // namespace
@@ -353,8 +355,7 @@ PYBIND11_MODULE(pyoakshowdown, m) {
           "battle",
           [](const PyOwn &o, const Guess &g) {
             PKMN::Battle b = std::bit_cast<PKMN::Battle>(o.world.world.battle);
-            b.sides[o.world.us] =
-                o.sampler.own_side(o.world.real, o.world.world.seen, g);
+            b.sides[o.world.us] = o.sampler.own_side(g, &o.world.real);
             return std::bit_cast<pkmn_gen1_battle>(b);
           },
           py::arg("guess"),
@@ -387,11 +388,12 @@ PYBIND11_MODULE(pyoakshowdown, m) {
           [](const PySampler &s, const Guess &g, uint64_t seed,
              bool randomize) {
             const Client &c = s.client;
-            return PyWorld{
-                s.sampler.world(g, c.history(), c.after(), seed, randomize),
-                c.bookkeeping().battle.sides[c.viewer()], c.viewer()};
+            const auto ps = c.pub_slots();
+            World w = s.sampler.world(g, c.req, ps, seed, randomize);
+            const PKMN::Side real = PKMN::view(w.battle).sides[c.viewer()];
+            return PyWorld{std::move(w), c.bookkeeping(), real, c.viewer()};
           },
           py::arg("guess"), py::arg("seed"), py::arg("randomize") = true,
-          "The world for guess `g` (the client's history walked for the "
-          "foe's HP); `seed` its RNG.");
+          "The world for guess `g` (built directly from public bookkeeping "
+          "and private request); `seed` its RNG.");
 }

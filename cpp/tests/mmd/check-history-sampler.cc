@@ -334,13 +334,12 @@ int main(int argc, char **argv) {
     BattleData bd;
     bd.track = true;
     bd.reset(init_battle(rng(), teams[0], teams[1]));
-    std::vector<Bookkeeping> after[2];
+    std::vector<Bookkeeping> after;
     std::vector<Token> tokens[2];
     std::vector<uint32_t> ends[2];
     std::vector<RequestData> requests[2];
     for (int step = 0; step < 2000 && !bd.over(); step++) {
-      for (uint8_t p = 0; p < 2; p++)
-        after[p].push_back(bd.bk[p]);
+      after.push_back(bd.bk);
       for (uint8_t p = 0; p < 2; p++) {
         if (!bd.needs_choice(p))
           continue;
@@ -353,99 +352,54 @@ int main(int argc, char **argv) {
       for (uint8_t p = 0; p < 2; p++) {
         if (!bd.needs_choice(p) || decision++ % every)
           continue;
-        const uint8_t foe = 1 - p;
-        Search::MMD::Sampler sampler(pool, bd.bk[p]);
+        const uint8_t foe = uint8_t(1 - p);
+        const auto ps = bd.pub_slots(p);
+        Search::MMD::Sampler sampler(pool, bd.bk, foe);
         count("decisions");
         if (!outside && !sampler.matches(ti[foe]))
           count("true team not among the matches");
         count("matching teams", sampler.matches());
 
-        // the foe's true sets, by bookkeeping's numbering
-        Guess truth;
-        const Team &team = teams[foe];
-        std::vector<bool> used(team.size());
-        const PKMN::Side &side = bd.bk[p].battle.sides[foe];
-        for (uint8_t k = 0; k < 6; k++) {
-          for (size_t j = 0; j < team.size(); j++) {
-            if (!used[j] && side.pokemon[k].species == team[j].species) {
-              truth.sets[k] = team[j];
-              used[j] = true;
-              break;
-            }
-          }
-        }
-        uint8_t k = 0;
-        for (size_t j = 0; j < team.size(); j++) {
-          if (used[j])
-            continue;
-          while (k < 6 && side.pokemon[k].species != PKMN::Data::Species::None)
-            k++;
-          if (k < 6)
-            truth.sets[k++] = team[j];
-        }
-        const Sample s = sampler.sample(truth, bd.history[p], after[p], rng());
+        const Guess truth = true_guess(bd.bk, foe, bd.state().sides[foe]);
+        const Sample s =
+            sampler.sample(truth, bd.request[p], ps, bd.history, after, rng());
         if (std::getenv("DEBUG") && s.ends.size() != ends[foe].size() &&
             counts["summaries differ"] < 3) {
           std::printf("game %zu step %d us %d: foe request kind %d chosen %d "
                       "over %d, updates %zu/%zu\n",
                       g, step, int(p), int(bd.request[foe].kind),
-                      int(bd.chosen[foe]), int(bd.over()), bd.history[p].size(),
-                      after[p].size());
+                      int(bd.chosen[foe]), int(bd.over()), bd.history.size(),
+                      after.size());
         }
         compare(s, tokens[foe], ends[foe], requests[foe]);
         count("inconsistent (truth)", inconsistencies(s, foe));
 
-        // our side as the foe has seen it, and our true sets by party slot
-        Search::MMD::Sampler ours(pool, s.foe);
+        // our side as the foe has seen it (purely public in bd.bk)
+        Search::MMD::Sampler ours(pool, bd.bk, p);
         if (!outside && !ours.matches(ti[p]))
           count("own: true team not among the matches");
         count("own: matching teams", ours.matches());
-        Guess mine;
-        for (size_t j = 0; j < teams[p].size() && j < 6; j++)
-          mine.sets[j] = teams[p][j];
-        const PKMN::Side &real = bd.bk[p].battle.sides[p];
-        const PKMN::Side back = ours.own_side(real, s.seen, mine);
-        if (std::memcmp(&back, &real, sizeof(PKMN::Side))) {
-          count("own: side differs");
-          if (std::getenv("DEBUG") && counts["printed own side"]++ < 5) {
-            for (uint8_t k = 0; k < 6; k++) {
-              const PKMN::Pokemon &x = back.pokemon[k], &y = real.pokemon[k];
-              if (!std::memcmp(&x, &y, sizeof(x)))
-                continue;
-              std::printf("own side: slot %d %s seen %d: moves", k + 1,
-                          PKMN::species_string(y.species).c_str(),
-                          int(s.seen.pokemon[k + 1]));
-              for (uint8_t i = 0; i < 4; i++)
-                std::printf(" %d/%d", int(x.moves[i].id), int(y.moves[i].id));
-              std::printf(" pp");
-              for (uint8_t i = 0; i < 4; i++)
-                std::printf(" %d/%d", int(x.moves[i].pp), int(y.moves[i].pp));
-              std::printf(" order %d%d%d%d%d%d / %d%d%d%d%d%d\n", back.order[0],
-                          back.order[1], back.order[2], back.order[3],
-                          back.order[4], back.order[5], real.order[0],
-                          real.order[1], real.order[2], real.order[3],
-                          real.order[4], real.order[5]);
-            }
-            if (std::memcmp(&back.active, &real.active, sizeof(back.active))) {
-              std::printf("own side: active %s differs: moves",
-                          PKMN::species_string(real.stored().species).c_str());
-              for (uint8_t i = 0; i < 4; i++)
-                std::printf(" %s/%s",
-                            PKMN::move_string(back.active.moves[i].id).c_str(),
-                            PKMN::move_string(real.active.moves[i].id).c_str());
-              std::printf(" stored");
-              for (uint8_t i = 0; i < 4; i++)
-                std::printf(
-                    " %s",
-                    PKMN::move_string(real.stored().moves[i].id).c_str());
-              std::printf(" transform %d\n",
-                          int(real.active.volatiles.transform()));
+        const Guess mine = true_guess(bd.bk, p, bd.state().sides[p]);
+        const PKMN::Side &real = PKMN::view(s.battle).sides[p];
+        const PKMN::Side back = ours.own_side(mine, &real);
+        bool side_off = false;
+        for (uint8_t pos = 0; pos < 6; pos++) {
+          const uint8_t k = real.order[pos];
+          if (k >= 1 && k <= 6 &&
+              bd.bk.battle.sides[p].pokemon[k - 1].species !=
+                  PKMN::Data::Species::None) {
+            if (back.order[pos] != k ||
+                back.pokemon[k - 1].species != real.pokemon[k - 1].species ||
+                back.pokemon[k - 1].hp != real.pokemon[k - 1].hp) {
+              side_off = true;
             }
           }
         }
+        if (side_off)
+          count("own: side differs");
         prefix = "own: ";
-        compare(ours.own(mine, s.seen, bd.history[p], after[p]), tokens[p],
-                ends[p], requests[p]);
+        compare(ours.own(mine, bd.history, after), tokens[p], ends[p],
+                requests[p]);
         prefix.clear();
 
         for (size_t d = 0; d < draws; d++) {
@@ -453,8 +407,8 @@ int main(int argc, char **argv) {
           count(guess.source == Guess::FromTeam   ? "draw: from a team"
                 : guess.source == Guess::FromSets ? "draw: from sets"
                                                   : "draw: random moves");
-          const Sample w =
-              sampler.sample(guess, bd.history[p], after[p], rng());
+          const Sample w = sampler.sample(guess, bd.request[p], ps, bd.history,
+                                          after, rng());
           count("inconsistent (draws)", inconsistencies(w, foe));
           play_out(w, p, bd, rng);
         }

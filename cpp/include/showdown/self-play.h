@@ -68,6 +68,23 @@ struct SelfPlay {
   const PKMN::Durations &durations() const { return PKMN::view(durations_); }
   uint16_t turn() const { return state().turn; }
 
+  // Maps each slot i of `request[p].side[i]` (0..request[p].size-1) to its
+  // 1..6 first-appearance slot in `bk.battle.sides[p]` (0 if unseen).
+  std::array<uint8_t, 6> pub_slots(uint8_t p) const {
+    std::array<uint8_t, 6> out{};
+    const PKMN::Side &side = state().sides[p];
+    uint8_t n = 0;
+    for (uint8_t s = 1; s <= 6; s++) {
+      if (side.order[s - 1] == 0)
+        continue;
+      const PKMN::Pokemon &pk = side.get(s);
+      if (pk.species == PKMN::Data::Species::None)
+        continue;
+      out[n++] = public_view.number[p][side.order[s - 1]];
+    }
+    return out;
+  }
+
   struct NoHook {
     void before_advance() const noexcept {}
     void on_raw(std::span<const uint8_t>) const noexcept {}
@@ -103,9 +120,11 @@ struct SelfPlay {
   void reset(const pkmn_gen1_battle &b) { reset_with(b, NoHook{}); }
 
   // Starts from world `b` mid-game (a determinized sample's), each player's
-  // request of kind `kinds[p]`, with the players' Bookkeeping `bks` (with
-  // `track`); `durations` go to the first update as libpkmn's chance
-  // durations. The views keep the numbering as it is (`identity_view`).
+  // request of kind `kinds[p]`, with the shared public Bookkeeping `pub_bk`
+  // (with `track`); `durations` go to the first update as libpkmn's chance
+  // durations. `public_view` maps already-seen slots `1..6` in `pub_bk` to
+  // themselves and leaves unseen slots at `0` so first-appearance numbering
+  // continues cleanly as unseen Pokémon switch in during rollouts.
   void resume(const pkmn_gen1_battle &b,
               const pkmn_gen1_chance_durations &durations,
               const std::array<pkmn_choice_kind, 2> &kinds, const Binds &bd,
@@ -114,9 +133,21 @@ struct SelfPlay {
     public_view = PublicView{};
     for (uint8_t p = 0; p < 2; p++) {
       view[p] = identity_view(p);
-      for (uint8_t s = 1; s <= 6; s++)
-        public_view.number[p][s] = s;
-      public_view.seen[p] = 6;
+      if (pub_bk) {
+        uint8_t max_seen = 0;
+        for (uint8_t s = 1; s <= 6; s++) {
+          if (pub_bk->battle.sides[p].pokemon[s - 1].species !=
+              PKMN::Data::Species::None) {
+            public_view.number[p][s] = s;
+            max_seen = s;
+          }
+        }
+        public_view.seen[p] = max_seen;
+      } else {
+        for (uint8_t s = 1; s <= 6; s++)
+          public_view.number[p][s] = s;
+        public_view.seen[p] = 6;
+      }
     }
     if (track && pub_bk) {
       bk = *pub_bk;

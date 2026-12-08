@@ -144,9 +144,51 @@ inline uint16_t hit_chance(const PKMN::Side &att, const PKMN::Side &def,
   return uint16_t(std::clamp<uint32_t>(a, 1, 255));
 }
 
+struct MoveFeatRby5 {
+  // 9 core cs3 fields + min_dmg/foe_max_hp (per-mille) + max_dmg/foe_max_hp
+  // (per-mille).
+  int16_t i16[11]{};
+  bool breaks_50pct_min = false;
+  bool two_hko_min = false;
+  bool two_hko_max = false;
+};
+
+inline MoveFeatRby5 move_rby5(const PKMN::Side &att, const PKMN::Side &def,
+                              bk::Move m) {
+  MoveFeatRby5 out{};
+  if (m == bk::Move::None || att.order[0] == 0 || def.order[0] == 0 ||
+      att.active.species == D::Species::None ||
+      def.active.species == D::Species::None || def.stored().hp == 0) {
+    return out;
+  }
+  const uint16_t hp = def.stored().hp;
+  const uint16_t max_hp = def.stored().stats.hp;
+  const Hit h = hit(att, def, m);
+  out.i16[0] = per_mille(h.min, hp);
+  out.i16[1] = per_mille(h.max, hp);
+  out.i16[2] = per_mille(h.crit_max, hp);
+  out.i16[3] = int16_t(h.ko);
+  out.i16[4] = int16_t(h.crit_ko);
+  out.i16[5] = int16_t(crit_chance(att, m));
+  out.i16[6] = int16_t(hit_chance(att, def, m));
+  out.i16[7] = effectiveness(bk::data(m).type, def);
+  out.i16[8] = int16_t(first(att, def, m));
+  out.i16[9] = max_hp ? per_mille(h.min, max_hp) : int16_t(0);
+  out.i16[10] = max_hp ? per_mille(h.max, max_hp) : int16_t(0);
+  out.breaks_50pct_min = max_hp > 0 && h.min * 2 > max_hp;
+  if (m == bk::Move::SuperFang) {
+    out.two_hko_min = out.two_hko_max = hp <= 2;
+  } else {
+    out.two_hko_min = h.min * 2 >= hp;
+    out.two_hko_max = h.max * 2 >= hp;
+  }
+  return out;
+}
+
 inline int16_t *move(const PKMN::Side &att, const PKMN::Side &def, bk::Move m,
                      int16_t *o) {
-  if (m == bk::Move::None || att.active.species == D::Species::None ||
+  if (m == bk::Move::None || att.order[0] == 0 || def.order[0] == 0 ||
+      att.active.species == D::Species::None ||
       def.active.species == D::Species::None || def.stored().hp == 0) {
     std::fill(o, o + MOVE_FEATS, int16_t(0));
     return o + MOVE_FEATS;
@@ -165,32 +207,31 @@ inline int16_t *move(const PKMN::Side &att, const PKMN::Side &def, bk::Move m,
   return o;
 }
 
-// Party slot k (1-6) of `us` as it would come in against `foe`'s active.
-inline int16_t *incoming(const PKMN::Side &us, const PKMN::Side &foe, uint8_t k,
-                         int16_t *o) {
-  const PKMN::Pokemon &p = us.pokemon[k - 1];
+// Matchup of an already-assembled `s` (either our live active or a simulated
+// bench switch-in, with `s.order[0]` pointing at the mon) against `foe`'s
+// active; skips `m.pp == 0` moves on both sides.
+inline int16_t *incoming_side(const PKMN::Side &s, const PKMN::Side &foe,
+                              int16_t *o) {
   int16_t *end = o + SWITCH_FEATS;
   std::fill(o, end, int16_t(0));
+  if (s.order[0] == 0 || foe.order[0] == 0)
+    return end;
+  const PKMN::Pokemon &p = s.stored();
   if (p.species == D::Species::None || p.hp == 0 ||
       foe.active.species == D::Species::None || foe.stored().hp == 0)
     return end;
-  PKMN::Side s = us;
-  if (s.order[0] != k) {
-    for (uint8_t j = 1; j < 6; j++) {
-      if (s.order[j] == k)
-        std::swap(s.order[0], s.order[j]);
-    }
-    s.active = PKMN::switch_in(p);
-    bk::status_modify(uint8_t(p.status), s.active.stats);
-  }
   uint32_t taken = 0, dealt = 0;
   uint16_t taken_ko = 0, dealt_ko = 0;
   for (const PKMN::MoveSlot &m : foe.active.moves) {
+    if (m.id == bk::Move::None || m.pp == 0)
+      continue;
     const Hit h = hit(foe, s, m.id);
     taken = std::max(taken, h.max);
     taken_ko = std::max(taken_ko, h.ko);
   }
   for (const PKMN::MoveSlot &m : s.active.moves) {
+    if (m.id == bk::Move::None || m.pp == 0)
+      continue;
     const Hit h = hit(s, foe, m.id);
     dealt = std::max(dealt, h.max);
     dealt_ko = std::max(dealt_ko, h.ko);
@@ -201,6 +242,31 @@ inline int16_t *incoming(const PKMN::Side &us, const PKMN::Side &foe, uint8_t k,
   o[3] = int16_t(dealt_ko);
   o[4] = int16_t(sign(int(s.active.stats.spe) - int(foe.active.stats.spe)));
   return end;
+}
+
+// Party slot k (1-6) of `us` as it would come in against `foe`'s active.
+inline int16_t *incoming(const PKMN::Side &us, const PKMN::Side &foe, uint8_t k,
+                         int16_t *o) {
+  const PKMN::Pokemon &p = us.pokemon[k - 1];
+  int16_t *end = o + SWITCH_FEATS;
+  std::fill(o, end, int16_t(0));
+  if (p.species == D::Species::None || p.hp == 0 || foe.order[0] == 0 ||
+      foe.active.species == D::Species::None || foe.stored().hp == 0)
+    return end;
+  PKMN::Side s = us;
+  if (s.order[0] != k) {
+    for (uint8_t j = 1; j < 6; j++) {
+      if (s.order[j] == k)
+        std::swap(s.order[0], s.order[j]);
+    }
+    if (s.order[0] != k) {
+      s.pokemon[0] = p;
+      s.order[0] = 1;
+    }
+    s.active = PKMN::switch_in(p);
+    bk::status_modify(uint8_t(p.status), s.active.stats);
+  }
+  return incoming_side(s, foe, o);
 }
 
 } // namespace features

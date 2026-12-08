@@ -336,7 +336,7 @@ struct Game {
     if (!take)
       return;
     std::array<int16_t, STATE_FIELDS> state;
-    encode_state(d.bk[p], state.data());
+    encode_state(d.bk, p, state.data());
     const std::array<int16_t, STATE_FIELDS> got = c.state();
     if (state != got) {
       std::string detail = "  fields:";
