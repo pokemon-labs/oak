@@ -257,9 +257,11 @@ class Learner:
                     for k in range(0, len(group), cfg.microbatch)
                 ]
             )
+            step_size = cfg.microbatch if cfg.microbatch > 0 else cfg.minibatch
             self.optim.zero_grad(set_to_none=True)
             for m in micros:
-                loss, out = self.loss_fn(dd, torch.from_numpy(m).to(dev), temp_t)
+                fn = self.loss_fn if len(m) == step_size else self.loss
+                loss, out = fn(dd, torch.from_numpy(m).to(dev), temp_t)
                 (loss * (len(m) / len(group))).backward()
                 for k, v in out.items():
                     sums[k] = (

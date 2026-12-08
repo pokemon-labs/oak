@@ -19,6 +19,9 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.nn.attention import SDPBackend, sdpa_kernel
+
+_CUDA_SDPA_BACKENDS = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
 
 # --- Wire format constants (must match cpp/include/encode/tokens/rby5.h) ---
 ACTIONS = 9
@@ -127,9 +130,15 @@ class SwiGLUBlock(nn.Module):
         q = q.view(B, T, self.heads, self.d_head).transpose(1, 2)
         k = k.view(B, T, self.heads, self.d_head).transpose(1, 2)
         v = v.view(B, T, self.heads, self.d_head).transpose(1, 2)
-        attn = F.scaled_dot_product_attention(
-            q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False
-        )
+        if q.is_cuda:
+            with sdpa_kernel(_CUDA_SDPA_BACKENDS):
+                attn = F.scaled_dot_product_attention(
+                    q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False
+                )
+        else:
+            attn = F.scaled_dot_product_attention(
+                q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False
+            )
         x = x + self.proj(attn.transpose(1, 2).reshape(B, T, D))
         a, b = self.w12(self.norm2(x)).chunk(2, dim=-1)
         return x + self.w3(F.silu(a) * b)
@@ -143,9 +152,15 @@ class SwiGLUBlock(nn.Module):
         q0 = q0.view(B, 1, self.heads, self.d_head).transpose(1, 2)
         k = k.view(B, T, self.heads, self.d_head).transpose(1, 2)
         v = v.view(B, T, self.heads, self.d_head).transpose(1, 2)
-        attn = F.scaled_dot_product_attention(
-            q0, k, v, attn_mask=None, dropout_p=0.0, is_causal=False
-        )
+        if q0.is_cuda:
+            with sdpa_kernel(_CUDA_SDPA_BACKENDS):
+                attn = F.scaled_dot_product_attention(
+                    q0, k, v, attn_mask=None, dropout_p=0.0, is_causal=False
+                )
+        else:
+            attn = F.scaled_dot_product_attention(
+                q0, k, v, attn_mask=None, dropout_p=0.0, is_causal=False
+            )
         c = x[:, :1] + self.proj(attn.transpose(1, 2).reshape(B, 1, D))
         a, b = self.w12(self.norm2(c)).chunk(2, dim=-1)
         return (c + self.w3(F.silu(a) * b))[:, 0]

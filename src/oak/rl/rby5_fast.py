@@ -417,8 +417,8 @@ class Rby5AsyncActor:
             if not compile
             else torch.compile(
                 self._net_step_eager,
-                mode="max-autotune-no-cudagraphs",
-                dynamic=False if graphs else None,
+                mode="default",
+                dynamic=False if graphs else True,
             )
         )
         cuda = self.dev.type == "cuda"
@@ -427,7 +427,9 @@ class Rby5AsyncActor:
         self.events = [torch.cuda.Event() if cuda else None for _ in range(slots)]
         self.din = self._alloc_in(self.dev)
         self.dout = self._alloc_out(self.dev) if graphs else None
-        self.graph: torch.cuda.CUDAGraph | None = None
+        self._bucket_step = max(256, (capacity + 7) // 8)
+        self._graph_pool = torch.cuda.graph_pool_handle() if graphs and cuda else None
+        self.graphs_by_b: dict[int, torch.cuda.CUDAGraph] = {}
 
     def _alloc_in(self, device, pin: bool = False) -> dict[str, torch.Tensor]:
         C = self.cap
@@ -494,20 +496,29 @@ class Rby5AsyncActor:
             out["q_exp"], out["q_pick"] = rollout_q_stats(p, q_all, pick)
         return out
 
-    def _capture(self) -> None:
+    def _bucket(self, D: int) -> int:
+        step = self._bucket_step
+        return min(self.cap, ((D + step - 1) // step) * step)
+
+    def _capture(self, b: int) -> torch.cuda.CUDAGraph:
+        din_b = {k: v[:b] for k, v in self.din.items()}
         s = torch.cuda.Stream()
         s.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(s), torch.no_grad():
             for _ in range(3):
-                self._forward(self.din)
+                self._forward(din_b)
         torch.cuda.current_stream().wait_stream(s)
-        self.graph = torch.cuda.CUDAGraph()
+        g = torch.cuda.CUDAGraph()
         with (
-            torch.cuda.graph(self.graph, capture_error_mode="thread_local"),
+            torch.cuda.graph(
+                g, pool=self._graph_pool, capture_error_mode="thread_local"
+            ),
             torch.no_grad(),
         ):
-            for k, v in self._forward(self.din).items():
-                self.dout[k].copy_(v)
+            for k, v in self._forward(din_b).items():
+                self.dout[k][:b].copy_(v)
+        self.graphs_by_b[b] = g
+        return g
 
     @torch.no_grad()
     def launch(self, obs: dict[str, np.ndarray], slot: int = 0) -> tuple[int, int]:
@@ -516,19 +527,20 @@ class Rby5AsyncActor:
             return slot, 0
         if D > self.cap:
             raise ValueError(f"{D} decisions exceed actor capacity {self.cap}")
+        rows = self._bucket(D) if self.graphs else D
         pin = self.pin_in[slot]
         for k in INPUT_KEYS:
             pin[k][:D].copy_(torch.from_numpy(obs[k]))
-            if self.graphs and D < self.cap:
-                pin[k][D:] = pin[k][:1]
-        rows = self.cap if self.graphs else D
+            if self.graphs and D < rows:
+                pin[k][D:rows] = pin[k][:1]
         for k in INPUT_KEYS:
             self.din[k][:rows].copy_(pin[k][:rows], non_blocking=True)
         out = self.pin_out[slot]
         if self.graphs:
-            if self.graph is None:
-                self._capture()
-            self.graph.replay()
+            g = self.graphs_by_b.get(rows)
+            if g is None:
+                g = self._capture(rows)
+            g.replay()
             src = self.dout
         else:
             src = self._forward({k: v[:D] for k, v in self.din.items()})
