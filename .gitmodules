@@ -10,3 +10,6 @@
 [submodule "cpp/extern/pybind11"]
 	path = cpp/extern/pybind11
 	url = https://github.com/pybind/pybind11.git
+[submodule "common"]
+	path = common
+	url = https://github.com/pokemon-labs/common

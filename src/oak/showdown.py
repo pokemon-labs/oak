@@ -12,6 +12,6 @@ import os
 import oak  # noqa: F401 (registers oak.Battle and oak.Durations first)
 
 if ("OAK_DEBUG" in os.environ) and (os.environ["OAK_DEBUG"] != "0"):
-    from ._native.Debug.pyoakshowdown import *  # noqa: F401,F403
+    from ._native.Debug.showdown import *  # noqa: F401,F403
 else:
-    from ._native.Release.pyoakshowdown import *  # noqa: F401,F403
+    from ._native.Release.showdown import *  # noqa: F401,F403

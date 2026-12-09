@@ -177,7 +177,7 @@ void complete_move_set(std::array<PKMN::MoveSlot, 4> &move_slots,
   }
 }
 
-PYBIND11_MODULE(pyoak, m) {
+PYBIND11_MODULE(core, m) {
   m.doc() = "oak — low-level structured view of pkmn_gen1_battle bytes.\n\n"
             "  b    = oak.Battle(raw_bytes)   # 384 bytes\n"
             "  d    = oak.Durations(dur_bytes) # 8 bytes (or Durations() for "

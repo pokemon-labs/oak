@@ -1,4 +1,4 @@
-"""Match evaluator and SPRT runner backed by pyoak / pyoaksearch / pyoaktrain."""
+"""Match evaluator and SPRT runner backed by oak / oak.search.mcts / oak.train."""
 
 from __future__ import annotations
 

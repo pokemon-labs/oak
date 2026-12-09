@@ -1,4 +1,4 @@
-"""Causal-net / MMD search engine for the unified Showdown / pkmn.bot driver (oak.bot.bot)."""
+"""Causal-net / rby5 / MMD search engine for the unified Showdown / pkmn.bot driver (oak.bot.bot)."""
 
 from __future__ import annotations
 
@@ -42,7 +42,9 @@ def repick(logp, rng, temperature=1.0, greedy=False, top_k=0, ban=(), min_prob=0
 
 
 def add_args(ap) -> None:
-    ap.add_argument("--ckpt", required=True, help="Causal policy checkpoint (.pt)")
+    ap.add_argument(
+        "--ckpt", required=True, help="Policy checkpoint (.pt: causal/rby4 or rby5)"
+    )
     ap.add_argument("--weights", default="ema", choices=["ema", "net"])
     ap.add_argument(
         "--temperature",
@@ -101,59 +103,98 @@ def _p_win(value) -> float:
 
 
 class Engine:
-    """Process-wide MMD / causal-net state: policy, optional Search, and lock."""
+    """Process-wide MMD / policy-net state (causal/rby4 or rby5): policy, optional Search, and lock."""
 
     def __init__(self, args) -> None:
         import torch
 
         from oak import env as oak_env
-        from oak.eval.agents import load_policy
-        from oak.nn.causal.actor import make_actor
-        from oak.search.mmd.torch import Search, SearchConfig
+        from oak.nn import rby5 as rby5net
 
         self._torch = torch
         self._oak_env = oak_env
-        self._make_actor = make_actor
+        self._rby5_safe_policy_probs = rby5net.safe_policy_probs
         self.args = args
         self.rng = np.random.default_rng(args.seed)
 
         torch.set_num_threads(args.threads)
-        self.policy = load_policy(args.ckpt, "cpu", args.weights)
+        ck_meta = torch.load(
+            args.ckpt, map_location="cpu", weights_only=False, mmap=True
+        )
+        self.is_rby5 = rby5net.is_rby5(ck_meta["config"]["size"])
         self.search = None
         self.search_device = args.search_device or (
             "cuda" if torch.cuda.is_available() else "cpu"
         )
-        if args.search_pool:
-            cfg = SearchConfig(
-                budget=args.search_budget,
-                reps=args.search_reps,
-                depth=args.search_depth,
-                joint=bool(args.search_joint),
-                joint_mode=args.search_joint or "per_type",
-                types_a=args.search_types,
-                types_b=args.search_types,
-                joint_budget=args.search_budget,
-                rounds=args.search_rounds,
-            )
-            self.search = Search(
-                load_policy(args.ckpt, self.search_device, args.weights),
-                [args.search_pool],
-                self.search_device,
-                cfg,
-                threads=args.threads,
-            )
+
+        if self.is_rby5:
+            self._make_actor = None
+            self.policy = rby5net.load_net(args.ckpt, "cpu", args.weights)
+            if args.search_pool:
+                from oak.search.mmd.rby5 import Rby5Search
+                from oak.search.mmd.solver import SearchConfig
+
+                cfg = SearchConfig(
+                    budget=args.search_budget,
+                    reps=args.search_reps,
+                    depth=args.search_depth,
+                    joint=bool(args.search_joint),
+                    joint_mode=args.search_joint or "per_type",
+                    types_a=args.search_types,
+                    types_b=args.search_types,
+                    joint_budget=args.search_budget,
+                    rounds=args.search_rounds,
+                )
+                self.search = Rby5Search(
+                    rby5net.load_net(args.ckpt, self.search_device, args.weights),
+                    [args.search_pool],
+                    self.search_device,
+                    cfg,
+                    threads=args.threads,
+                )
+        else:
+            from oak.eval.agents import load_policy
+            from oak.nn.causal.actor import make_actor
+            from oak.search.mmd.torch import Search, SearchConfig
+
+            self._make_actor = make_actor
+            self.policy = load_policy(args.ckpt, "cpu", args.weights)
+            if args.search_pool:
+                cfg = SearchConfig(
+                    budget=args.search_budget,
+                    reps=args.search_reps,
+                    depth=args.search_depth,
+                    joint=bool(args.search_joint),
+                    joint_mode=args.search_joint or "per_type",
+                    types_a=args.search_types,
+                    types_b=args.search_types,
+                    joint_budget=args.search_budget,
+                    rounds=args.search_rounds,
+                )
+                self.search = Search(
+                    load_policy(args.ckpt, self.search_device, args.weights),
+                    [args.search_pool],
+                    self.search_device,
+                    cfg,
+                    threads=args.threads,
+                )
         self.search_lock: asyncio.Lock | None = None
 
     def start_loop(self) -> None:
         self.search_lock = asyncio.Lock()
 
     def header_fields(self) -> dict:
-        return {"engine": "mmd", "ckpt": self.args.ckpt}
+        return {
+            "engine": "mmd",
+            "arch": "rby5" if self.is_rby5 else "causal",
+            "ckpt": self.args.ckpt,
+        }
 
     def summary(self) -> str:
         a = self.args
+        arch = "rby5" if self.is_rby5 else "causal"
         s = (
-            f"mmd policy {a.ckpt} ({a.weights}), "
+            f"mmd ({arch}) policy {a.ckpt} ({a.weights}), "
             f"temperature {a.temperature}, min prob {a.min_prob}"
         )
         if a.search_pool:
@@ -168,14 +209,19 @@ class Engine:
 
 
 class BattleEngine:
-    """Per-battle MMD state: oak.env.Client + causal actor."""
+    """Per-battle MMD state: oak.env.Client + causal actor (or stateless rby5)."""
 
     def __init__(self, engine: Engine, room: str, game: int) -> None:
         self.engine = engine
         self.room = room
         self.game = game
         self.client = engine._oak_env.Client()
-        self.actor = engine._make_actor(engine.policy, 1, "cpu", amp=False)
+        self.actor = (
+            None
+            if engine.is_rby5
+            else engine._make_actor(engine.policy, 1, "cpu", amp=False)
+        )
+        self._legal_actions: list[int] = []
 
     def before_feed(
         self, lines: list[str], *, has_request: bool, has_error: bool
@@ -188,13 +234,86 @@ class BattleEngine:
 
     def commit_choice(self, i: int) -> None:
         # The bookkeeping hears the choice sent, as in training.
-        self.client.choose(i)
+        if self.engine.is_rby5:
+            self.client.choose_action(self._legal_actions[i])
+        else:
+            self.client.choose(i)
+
+    async def _decide_rby5(self, *, is_alive) -> dict | None:
+        obs = self.client.rby5_obs()
+        legal_actions = [int(a) for a in np.flatnonzero(obs["legal"][0])]
+        self._legal_actions = legal_actions
+        u8 = self.engine._torch.from_numpy(obs["u8"])
+        i16 = self.engine._torch.from_numpy(obs["i16"])
+        legal_t = self.engine._torch.from_numpy(obs["legal"])
+        with self.engine._torch.no_grad():
+            logits, value = self.engine.policy(u8, i16, legal_t, with_q=False)
+            _, safe_lp, _ = self.engine._rby5_safe_policy_probs(logits, legal_t)
+        net_lp_9 = safe_lp[0].cpu().numpy()
+        lp = [float(net_lp_9[a]) for a in legal_actions]
+        net_lp = list(lp)
+        pick_dense = int(self.engine.rng.choice(len(legal_actions), p=used_probs(lp)))
+        cmds = [self.client.choice_action(a) for a in legal_actions]
+        cmd_to_dense = {self.client.choice(k): k for k in range(self.client.n)}
+        revealed = [
+            bool(self.client.revealed(cmd_to_dense[c])) if c in cmd_to_dense else True
+            for c in cmds
+        ]
+        q, searched, search_error = None, None, None
+        if self.engine.search is not None:
+            try:
+                tic = time.monotonic()
+                assert self.engine.search_lock is not None
+                async with self.engine.search_lock:
+                    sp, qs, slp = await asyncio.to_thread(
+                        self.engine.search.run_client,
+                        self.client,
+                    )
+                if not is_alive():
+                    return None
+                slp_9 = slp[0].cpu().numpy()
+                lp = [float(slp_9[a]) for a in legal_actions]
+                q = [round(float(qs[0][a]), 4) for a in legal_actions]
+                pick_dense = legal_actions.index(int(sp[0]))
+                searched = round(time.monotonic() - tic, 2)
+            except Exception as e:  # noqa: BLE001
+                search_error = {
+                    "error": "search",
+                    "what": repr(e),
+                    "trace": traceback.format_exc(),
+                }
+        t, floor = self.engine.args.temperature, self.engine.args.min_prob
+        if t == 1 and floor <= 0:
+            pick, used = pick_dense, used_probs(lp)
+        else:
+            pick, used = repick(lp, self.engine.rng, t, min_prob=floor)
+        extra = {}
+        if q is not None:
+            extra = {
+                "net_probs": [round(float(np.exp(x)), 4) for x in net_lp],
+                "q": q,
+                "search_s": searched,
+            }
+        return {
+            "cmds": cmds,
+            "logp": lp,
+            "used": used.tolist(),
+            "revealed": revealed,
+            "pick": pick,
+            "p_win": round(_p_win(value[0]), 4),
+            "tokens": 0,
+            "extra": extra,
+            "search_error": search_error,
+            "log_line": None,
+        }
 
     async def decide(self, request_json: str, req: dict, *, is_alive) -> dict | None:
         if not self.client.request(request_json):
             return None  # a wait
         if self.client.n == 1:  # answered without the net, as in training
             return {"mono": True, "cmd": self.client.choose(0)}
+        if self.engine.is_rby5:
+            return await self._decide_rby5(is_alive=is_alive)
         d = self.client.take()
         obs = dict(
             d,

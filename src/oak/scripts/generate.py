@@ -1,4 +1,4 @@
-"""Self-play battle data generator backed by pyoak / pyoaksearch / pyoaktrain."""
+"""Self-play battle data generator backed by oak / oak.search.mcts / oak.train."""
 
 from __future__ import annotations
 

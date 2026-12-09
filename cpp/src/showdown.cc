@@ -2,7 +2,7 @@
 // (cpp/include/showdown, cpp/include/determinize). A Client follows one
 // battle as one player sees it; a Sampler on it guesses the foe's team from a
 // Pool and builds worlds (oak.Battle + oak.Durations) for oak.search.run.
-// Battles and durations are pyoak's types, so `import oak` first (the
+// Battles and durations are oak's core types, so `import oak` first (the
 // package's showdown.py does).
 //
 // Sets are (species, level, (move, move, move, move)) tuples of libpkmn IDs.
@@ -168,7 +168,7 @@ struct PyOwn {
 
 } // namespace
 
-PYBIND11_MODULE(pyoakshowdown, m) {
+PYBIND11_MODULE(showdown, m) {
   m.doc() = "Showdown tracking and determinization (oak.showdown).";
 
   py::class_<Client>(m, "Client",

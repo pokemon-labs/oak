@@ -781,7 +781,7 @@ py::dict game_data() {
 
 } // namespace
 
-PYBIND11_MODULE(pyoakenv, m) {
+PYBIND11_MODULE(env, m) {
   m.doc() = "Lockstep Gen 1 self-play over libpkmn (src/env.hpp).";
   m.attr("COLUMNS") = int(Tok::COLUMNS);
   m.attr("REQUEST_FIELDS") = int(Tok::REQUEST_FIELDS);
@@ -800,7 +800,7 @@ PYBIND11_MODULE(pyoakenv, m) {
              if (!teams.empty() && pool.empty())
                throw std::invalid_argument("no team parses");
              if (errors)
-               py::print("pyoakenv:", errors, "teams don't parse, skipped");
+               py::print("oak.env:", errors, "teams don't parse, skipped");
              Env *env = new Env(battles, seed, shards, threads, std::move(pool),
                                 max_turns, state);
              env->names = std::move(names);

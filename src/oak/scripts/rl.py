@@ -32,6 +32,12 @@ generate_parser.add_argument(
     " = random initial)",
 )
 generate_parser.add_argument(
+    "--eval",
+    type=str,
+    default="",
+    help="Override generate eval (e.g. 'fp' or 'mc'); defaults to training network",
+)
+generate_parser.add_argument(
     "--build-network-path",
     type=str,
     default="",
@@ -140,6 +146,13 @@ import oak.common_args
 import oak.scripts.battle
 import oak.scripts.build
 
+battle_parser.add_argument(
+    "--min-iterations",
+    type=int,
+    default=None,
+    help="Ignore samples with fewer than these iterations (defaults to fast_budget + 1 if fast_search_prob > 0 else 1)",
+)
+
 oak.common_args.add_common_args(battle_parser, "", True)
 oak.scripts.battle.add_local_args(battle_parser, "", True)
 
@@ -237,7 +250,7 @@ def main():
         f"--fast-budget={args.fast_budget}",
         f"--t1-budget={args.t1_budget}",
         f"--bandit={args.bandit}",
-        f"--eval={network_path if use_battle else 'mc'}",
+        f"--eval={args.eval or (network_path if use_battle else 'mc')}",
         f"--policy-mode={args.policy_mode}",
         f"--fast-policy-mode={args.fast_policy_mode}",
         f"--policy-temp={args.policy_temp}",
@@ -284,7 +297,11 @@ def main():
             cmd.append(f"--seed={seed}")
         return cmd
 
-    min_iterations = args.fast_budget + 1 if args.fast_search_prob > 0 else 1
+    min_iterations = (
+        args.min_iterations
+        if args.min_iterations is not None
+        else (args.fast_budget + 1 if args.fast_search_prob > 0 else 1)
+    )
 
     battle_cmd = (
         [

@@ -1,5 +1,5 @@
 // Lockstep self-play over many Gen 1 Showdown battles for neural RL training
-// and distillation (bound by pyoakenv.cc).
+// and distillation (bound by env.cc).
 
 #pragma once
 

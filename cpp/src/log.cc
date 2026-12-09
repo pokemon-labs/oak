@@ -14,7 +14,7 @@ namespace py = pybind11;
 using namespace ::PKMN;
 using namespace ::PKMN::Data;
 
-PYBIND11_MODULE(pyoaklog, m) {
+PYBIND11_MODULE(log, m) {
   py::module_::import("oak");
 
   m.def(
