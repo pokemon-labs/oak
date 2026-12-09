@@ -16,7 +16,7 @@ guesses and their worlds, and
 - the choice Showdown's player made is sent (Client.choose).
 
     node cpp/tests/showdown/play.cjs 20 1 TEAMS.txt > dump.txt
-    PYTHONPATH=src python3 dev/check-showdown-py.py dump.txt [POOL] [WORLDS] [EVERY]
+    PYTHONPATH=src python3 tests/check_showdown.py dump.txt [POOL] [WORLDS] [EVERY]
 
 POOL defaults to ~/teams1500. Exits nonzero on a failed check.
 """
@@ -126,7 +126,7 @@ def main():
     for k, v in sorted(n.items()):
         print(f"  {k:45s} {v}")
     failed = sum(v for k, v in n.items() if k.startswith("FAIL"))
-    print(f"check-showdown-py: {failed} failures")
+    print(f"check_showdown: {failed} failures")
     return 1 if failed else 0
 
 

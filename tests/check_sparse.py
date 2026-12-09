@@ -1,6 +1,6 @@
 """Check --sparse-inputs against the dense path on real games (run on the box).
 
-    python dev/check_sparse.py DATA_DIR [--games 20] [--device cuda]
+    python tests/check_sparse.py DATA_DIR [--games 20] [--device cuda]
 
 For each game (every frame, oak's from_bytes): the sparse pairs scattered
 back must equal the dense rows exactly, and a random clamp (discrete) net's
