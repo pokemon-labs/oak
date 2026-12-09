@@ -26,10 +26,6 @@ class TestNewBindings(unittest.TestCase):
         for t in teams:
             self.assertEqual(len(t), 6)
 
-        rb_team = oak.random_team(seed=12345)
-        self.assertEqual(len(rb_team), 6)
-        self.assertEqual(rb_team, oak.random_team(seed=12345))
-
         seed = 0xDEADBEEF12345678
         b_init = oak.battle(teams[0], teams[1], seed)
         d_init = oak.Durations()
@@ -314,7 +310,7 @@ class TestPythonCLISmoke(unittest.TestCase):
                     self.assertEqual(a.read(), b.read())
                 self.assertEqual(len(oak.train.read_battle_data(f1[0])), 2)
 
-    def test_vs_sprt_smoke_and_randbats(self):
+    def test_vs_sprt_smoke(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = vs_cli.sprt_main(
@@ -331,8 +327,6 @@ class TestPythonCLISmoke(unittest.TestCase):
                     "fp",
                     "--policy-mode",
                     "e",
-                    "--teams",
-                    "randbats",
                     "--reuse",
                     "--seed",
                     "99",

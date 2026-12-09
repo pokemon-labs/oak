@@ -145,6 +145,3 @@ endforeach()
 # add_executable(dur src/dur.cc)
 # target_include_directories(dur PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # target_link_libraries(dur PRIVATE libpkmn_client nash_lib)
-
-# add_executable(randbat src/randbat.cc)
-# target_link_libraries(randbat PRIVATE libpkmn_chance)

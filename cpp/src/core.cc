@@ -1,5 +1,4 @@
 #include <format/ou/data.h>
-#include <format/random-battles/randbat.h>
 #include <libpkmn/data.h>
 #include <libpkmn/data/moves.h>
 #include <libpkmn/data/species.h>
@@ -766,23 +765,6 @@ PYBIND11_MODULE(core, m) {
     }
     return res;
   });
-
-  m.def(
-      "random_team",
-      [](std::optional<uint64_t> seed = std::nullopt) {
-        const uint64_t s = seed ? *seed : std::random_device{}();
-        RandomBattles::PRNG prng{s};
-        RandomBattles::Teams t{prng};
-        const auto partial_team = t.randomTeam();
-        const auto team = t.partialToTeam(partial_team);
-        std::vector<PokemonSet> res;
-        res.reserve(team.size());
-        for (const auto &set : team) {
-          res.emplace_back(set);
-        }
-        return res;
-      },
-      py::arg("seed") = std::nullopt);
 
   m.def(
       "make_result",

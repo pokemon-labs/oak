@@ -51,22 +51,17 @@ class AtomicCounter:
 
 
 class TeamProvider:
-    """Loads OU sample teams, a teams file, or generates Random Battles teams."""
+    """Loads OU sample teams or a teams file."""
 
     def __init__(self, teams_path: str = "") -> None:
-        self.randbats = teams_path in ("random-battles", "randbats")
-        if self.randbats:
-            self.teams: list[list[oak.Set]] = []
-        elif teams_path:
+        if teams_path:
             self.teams = oak.load_teams(teams_path)
         else:
             self.teams = oak.ou_sample_teams()
-        if not self.randbats and not self.teams:
+        if not self.teams:
             raise ValueError(f"TeamProvider: no teams loaded from {teams_path!r}")
 
     def sample_team(self, rng: random.Random) -> list[oak.Set]:
-        if self.randbats:
-            return oak.random_team(rng.getrandbits(64))
         return self.teams[rng.randrange(len(self.teams))]
 
 

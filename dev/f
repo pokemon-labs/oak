@@ -7,7 +7,7 @@ clang-format -i \
     cpp/include/py/*.h cpp/include/py/libpkmn/*.h \
     cpp/include/nn/*.h cpp/include/nn/ffn/*.h cpp/include/nn/ffn/quantized/*.h \
     cpp/include/encode/*.h cpp/include/encode/tokens/*.h \
-    cpp/include/format/*.h cpp/include/format/cart/*.h cpp/include/format/ou/*.h cpp/include/format/random-battles/*.h \
+    cpp/include/format/*.h cpp/include/format/cart/*.h cpp/include/format/ou/*.h \
     cpp/include/teams/*.h \
     cpp/include/showdown/*.h cpp/include/determinize/*.h cpp/tests/showdown/*.cc cpp/tests/mmd/*.cc \
     cpp/include/util/*.h;
