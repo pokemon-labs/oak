@@ -1,7 +1,7 @@
 #pragma once
 
-#include <encode/battle/battle.h>
-#include <encode/battle/key.h>
+#include <encode/battle.h>
+#include <encode/key.h>
 
 namespace Hash {
 

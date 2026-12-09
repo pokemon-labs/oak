@@ -86,32 +86,6 @@ def combine_hash(h1: int, h2: int) -> int:
     return (h1 ^ (h2 + 0x9E3779B97F4A7C15 + (h1 << 6) + (h1 >> 2))) & 0xFFFFFFFFFFFFFFFF
 
 
-class BuildTrajectories:
-    def __init__(self, traj: oak.train.BuildTrajectories, n=None, device="cpu"):
-        if n is None:
-            n = 31
-        self.size = traj.size
-        self.action = torch.from_numpy(traj.action[:, :n]).long().to(device)
-        self.mask = torch.from_numpy(traj.mask[:, :n]).long().to(device)
-        self.policy = torch.from_numpy(traj.policy[:, :n]).float().to(device)
-        self.value = torch.from_numpy(traj.value[:, :n]).float().to(device)
-        self.score = torch.from_numpy(traj.score[:, :n]).float().to(device)
-        self.start = torch.from_numpy(traj.start[:, :n]).long().to(device)
-        self.end = torch.from_numpy(traj.end[:, :n]).long().to(device)
-
-    def sample(self, p=1):
-        r = torch.rand((self.size,)) < p
-        with torch.no_grad():
-            self.action = self.action[r].clone()
-            self.mask = self.mask[r].clone()
-            self.policy = self.policy[r].clone()
-            self.value = self.value[r].clone()
-            self.score = self.score[r].clone()
-            self.start = self.start[r].clone()
-            self.end = self.end[r].clone()
-        self.size = sum(r).item()
-
-
 # Networks
 
 
@@ -220,46 +194,6 @@ class EmbeddingNet(nn.Module):
     def hash(self) -> int:
         h = self.fc0.hash()
         h = combine_hash(h, self.fc1.hash())
-        return h
-
-
-class TeamBuildingNet(nn.Module):
-    def __init__(
-        self,
-        in_dim,
-        hidden_dim_0,
-        hidden_dim_1,
-        out_dim,
-        activation0=Activation.relu,
-        activation1=Activation.relu,
-        activation2=Activation.relu,
-    ):
-        super().__init__()
-        self.fc0 = Affine(in_dim, hidden_dim_0, activation=activation0)
-        self.fc1 = Affine(hidden_dim_0, hidden_dim_1, activation=activation1)
-        self.fc2 = Affine(hidden_dim_1, out_dim, activation=activation2)
-
-    def set_activation(self, act):
-        self.fc0.activation = act
-        self.fc1.activation = act
-
-    def read_parameters(self, f):
-        self.fc0.read_parameters(f)
-        self.fc1.read_parameters(f)
-        self.fc2.read_parameters(f)
-
-    def write_parameters(self, f):
-        self.fc0.write_parameters(f)
-        self.fc1.write_parameters(f)
-        self.fc2.write_parameters(f)
-
-    def forward(self, x):
-        return self.fc2(self.fc1(self.fc0(x)))
-
-    def hash(self) -> int:
-        h = self.fc0.hash()
-        h = combine_hash(h, self.fc1.hash())
-        h = combine_hash(h, self.fc2.hash())
         return h
 
 
@@ -532,41 +466,3 @@ class BattleNetwork(torch.nn.Module):
         h = combine_hash(h, self.moves_net.hash())
         h = combine_hash(h, self.main_net.hash())
         return h & 0xFFFFFFFFFFFFFFFF
-
-
-class BuildNetwork(nn.Module):
-    def __init__(
-        self,
-        policy_hidden_dim=oak.train.build_policy_hidden_dim,
-        value_hidden_dim=oak.train.build_value_hidden_dim,
-    ):
-        super().__init__()
-        self.policy_net = TeamBuildingNet(
-            len(oak.train.species_move_list),
-            policy_hidden_dim,
-            policy_hidden_dim,
-            len(oak.train.species_move_list),
-            Activation.relu,
-            Activation.relu,
-            Activation.none,
-        )
-        self.value_net = TeamBuildingNet(
-            len(oak.train.species_move_list),
-            value_hidden_dim,
-            value_hidden_dim,
-            1,
-            Activation.relu,
-            Activation.relu,
-            Activation.none,
-        )
-
-    def read_parameters(self, f):
-        self.policy_net.read_parameters(f)
-        self.value_net.read_parameters(f)
-
-    def write_parameters(self, f):
-        self.policy_net.write_parameters(f)
-        self.value_net.write_parameters(f)
-
-    def forward(self, x):
-        return self.policy_net.forward(x), self.value_net.forward(x)

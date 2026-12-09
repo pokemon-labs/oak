@@ -2,9 +2,9 @@
 #include <libpkmn/log.h>
 #include <libpkmn/pkmn.h>
 #include <nn/ffn/network.h>
-#include <py/battle/frames.h>
-#include <py/battle/output-buffer.h>
+#include <py/frames.h>
 #include <py/libpkmn/data.h>
+#include <py/output-buffer.h>
 #include <search/mcts/bandit/exp3.h>
 #include <search/mcts/bandit/pexp3.h>
 #include <search/mcts/bandit/pucb.h>

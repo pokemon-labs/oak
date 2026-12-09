@@ -1,6 +1,6 @@
 #pragma once
 
-#include <encode/battle/battle.h>
+#include <encode/battle.h>
 
 #include <bit>
 #include <tuple>

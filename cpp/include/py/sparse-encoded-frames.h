@@ -1,9 +1,9 @@
 #pragma once
 
-#include <encode/battle/battle.h>
-#include <encode/battle/policy.h>
-#include <py/battle/frames.h>
-#include <py/battle/target.h>
+#include <encode/battle.h>
+#include <encode/policy.h>
+#include <py/frames.h>
+#include <py/target.h>
 
 #include <string_view>
 

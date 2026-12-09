@@ -181,27 +181,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--forfeit-n", type=int, default=1, help="Min consecutive turns to adjudicate"
     )
-
-    # Accepted for rl.py compatibility; team-building is out of scope.
-    parser.add_argument("--max-pokemon", type=int, default=6)
-    parser.add_argument("--team-modify-prob", type=float, default=0.0)
-    parser.add_argument("--pokemon-delete-prob", type=float, default=0.0)
-    parser.add_argument("--move-delete-prob", type=float, default=0.0)
-    parser.add_argument("--battle-skip-prob", type=float, default=0.0)
-    parser.add_argument("--build-network-path", type=str, default="")
-    parser.add_argument("--max-build-traj", type=int, default=1 << 10)
     return parser
 
 
 def _validate_args(args: argparse.Namespace) -> None:
-    if (
-        args.team_modify_prob > 0.0
-        or args.pokemon_delete_prob > 0.0
-        or args.move_delete_prob > 0.0
-        or args.battle_skip_prob > 0.0
-        or args.max_pokemon != 6
-    ):
-        raise ValueError("Team building is out of scope for Python generate.")
     if args.threads < 1:
         raise ValueError("--threads must be >= 1")
     if args.buffer_size < 1:

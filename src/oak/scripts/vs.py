@@ -332,14 +332,6 @@ def build_parser(sprt_default: bool = False) -> argparse.ArgumentParser:
         default=8,
         help="Minimum samples before SPRT stopping",
     )
-
-    # Accepted for CLI compatibility (team-building out of scope)
-    parser.add_argument("--max-pokemon", type=int, default=6)
-    parser.add_argument("--team-modify-prob", type=float, default=0.0)
-    parser.add_argument("--pokemon-delete-prob", type=float, default=0.0)
-    parser.add_argument("--move-delete-prob", type=float, default=0.0)
-    parser.add_argument("--build-network-path", type=str, default="")
-    parser.add_argument("--max-build-traj", type=int, default=1 << 10)
     return parser
 
 
@@ -767,13 +759,6 @@ def main(argv: list[str] | None = None, sprt_default: bool = False) -> int:
     parser = build_parser(sprt_default=sprt_default)
     args = parser.parse_args(argv)
 
-    if (
-        args.team_modify_prob > 0.0
-        or args.pokemon_delete_prob > 0.0
-        or args.move_delete_prob > 0.0
-        or args.max_pokemon != 6
-    ):
-        raise ValueError("Team building is out of scope for Python vs.")
     if args.threads < 1:
         raise ValueError("--threads must be >= 1")
     if args.buffer_size < 1:

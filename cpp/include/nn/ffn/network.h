@@ -1,7 +1,7 @@
 #pragma once
 
-#include <encode/battle/battle.h>
-#include <encode/battle/policy.h>
+#include <encode/battle.h>
+#include <encode/policy.h>
 #include <nn/default-hyperparameters.h>
 #include <nn/ffn.h>
 #include <nn/ffn/main-net.h>

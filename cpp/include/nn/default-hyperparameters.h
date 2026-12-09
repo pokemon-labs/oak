@@ -20,9 +20,4 @@ static constexpr int policy_hidden_dim = 64;
 static constexpr int value_hidden_dim = 64;
 } // namespace Battle::Default
 
-namespace Build::Default {
-static constexpr int policy_hidden_dim = 128;
-static constexpr int value_hidden_dim = 128;
-} // namespace Build::Default
-
 } // namespace NN

@@ -1,8 +1,8 @@
 #pragma once
 
 #include <libpkmn/layout.h>
-#include <py/battle/target.h>
-#include <train/battle/compressed-frames.h>
+#include <py/target.h>
+#include <train/compressed-frames.h>
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>

@@ -1,17 +1,15 @@
-#include <encode/battle/battle.h>
-#include <encode/battle/policy.h>
-#include <encode/build/compressed-trajectory.h>
+#include <encode/battle.h>
+#include <encode/policy.h>
 #include <libpkmn/log.h>
 #include <libpkmn/pkmn.h>
 #include <nn/default-hyperparameters.h>
 #include <nn/ffn/network.h>
-#include <py/battle/encoded-frames.h>
-#include <py/battle/frames.h>
-#include <py/battle/output-buffer.h>
-#include <py/build/trajectories.h>
+#include <py/encoded-frames.h>
+#include <py/frames.h>
 #include <py/libpkmn/data.h>
+#include <py/output-buffer.h>
 #include <search/mcts/mcts.h>
-#include <train/battle/compressed-frames.h>
+#include <train/compressed-frames.h>
 #include <util/battle-frame-buffer.h>
 
 #include <pybind11/numpy.h>
@@ -253,89 +251,6 @@ size_t sample(Frames &frames, const SampleIndexer &indexer, size_t threads,
   return errors.load() ? 0 : std::min(count.load(), frames.size);
 }
 
-size_t read_build_trajectories(Py::Build::Trajectories &trajectories,
-                               py::list paths, size_t threads) {
-
-  constexpr auto traj_size =
-      Encode::Build::CompressedTrajectory<>::size_no_team;
-
-  std::atomic<size_t> count{};
-  std::atomic<size_t> errors{};
-
-  const auto start_reading = [&]() {
-    std::mt19937 mt{std::random_device{}()};
-    std::uniform_int_distribution<size_t> file_dist{0, paths.size() - 1};
-
-    const auto report_error = [&](const auto &msg) -> void {
-      std::cerr << msg << std::endl;
-      errors.fetch_add(1);
-      return;
-    };
-
-    try {
-      while (!errors.load()) {
-
-        const auto path_index = file_dist(mt);
-        std::ifstream file(paths[path_index].cast<std::string>(),
-                           std::ios::binary);
-        if (!file) {
-          return report_error("Failed to open file " +
-                              std::to_string(path_index));
-        }
-        file.seekg(0, std::ios::end);
-        auto size = file.tellg();
-        file.seekg(0);
-        if ((size % traj_size) != 0) {
-          return report_error("File " + std::to_string(path_index) + " size " +
-                              std::to_string(size) + " is not a multiple of " +
-                              std::to_string(traj_size));
-        }
-
-        const auto n_trajectories = size / traj_size;
-
-        const auto trajectory_index =
-            std::uniform_int_distribution<size_t>{0, n_trajectories - 1}(mt);
-        file.seekg(trajectory_index * traj_size);
-
-        Encode::Build::CompressedTrajectory<> traj;
-        file.read(reinterpret_cast<char *>(&traj), traj_size);
-        if (file.gcount() < traj_size) {
-          return report_error("Bad trajectory read");
-        }
-        const auto format = static_cast<uint8_t>(traj.header.format);
-        if (format != 0) {
-          return report_error("Only NoTeam trajectories are supported");
-        }
-
-        const auto write_index = count.fetch_add(1);
-        if (write_index >= trajectories.size) {
-          return;
-        } else {
-          // input.index(write_index).write(traj);
-          trajectories.write(write_index, traj);
-        }
-      }
-    } catch (const std::exception &e) {
-      return report_error(e.what());
-    }
-  };
-
-  const auto start_ = std::chrono::high_resolution_clock::now();
-
-  std::vector<std::thread> thread_pool{};
-  for (auto i = 0; i < threads; ++i) {
-    thread_pool.emplace_back(std::thread{start_reading});
-  }
-  for (auto i = 0; i < threads; ++i) {
-    thread_pool[i].join();
-  }
-
-  const auto end_ = std::chrono::high_resolution_clock::now();
-  const auto ms =
-      std::chrono::duration_cast<std::chrono::milliseconds>(end_ - start_);
-  return errors.load() ? 0 : std::min(count.load(), trajectories.size);
-}
-
 PYBIND11_MODULE(train, m) {
   // Network
 
@@ -511,20 +426,7 @@ PYBIND11_MODULE(train, m) {
       .def("prune", &SampleIndexer::prune)
       .def("size", &SampleIndexer::size);
 
-  py::class_<Py::Build::Trajectories>(m, "BuildTrajectories")
-      .def(py::init<size_t>())
-      .def_readonly("size", &Py::Build::Trajectories::size)
-      .def_readonly("action", &Py::Build::Trajectories::action)
-      .def_readonly("mask", &Py::Build::Trajectories::mask)
-      .def_readonly("policy", &Py::Build::Trajectories::policy)
-      .def_readonly("value", &Py::Build::Trajectories::value)
-      .def_readonly("score", &Py::Build::Trajectories::score)
-      .def_readonly("start", &Py::Build::Trajectories::start)
-      .def_readonly("end", &Py::Build::Trajectories::end)
-      .def("clear", &Py::Build::Trajectories::clear);
-
   m.def("read_battle_data", &read_battle_data, py::arg("path"));
-  m.def("read_build_trajectories", &read_build_trajectories);
   m.def(
       "sample_encoded",
       [](Py::Battle::EncodedFrames &encoded_frames,
@@ -545,27 +447,6 @@ PYBIND11_MODULE(train, m) {
       py::arg("frames"), py::arg("indexer"), py::arg("threads"),
       py::arg("max_battle_length"), py::arg("min_iterations"));
 
-  {
-    std::vector<std::pair<int, int>> species_move_list;
-    species_move_list.reserve(Py::Build::Tensorizer<>::species_move_list_size);
-    for (int i = 0; i < Py::Build::Tensorizer<>::species_move_list_size; ++i) {
-      auto p = Py::Build::Tensorizer<>::species_move_list(i);
-      species_move_list.emplace_back(static_cast<int>(p.first),
-                                     static_cast<int>(p.second));
-    }
-    m.attr("species_move_list") = std::move(species_move_list);
-  }
-  {
-    const auto &src = Py::Build::Tensorizer<>::SPECIES_MOVE_TABLE;
-    std::vector<std::vector<int>> species_move_table;
-    species_move_table.reserve(src.size());
-    std::transform(src.begin(), src.end(),
-                   std::back_inserter(species_move_table), [](const auto &row) {
-                     return std::vector<int>(row.begin(), row.end());
-                   });
-    m.attr("species_move_table") = std::move(species_move_table);
-  }
-
   // Battle net hyperparams
   m.attr("pokemon_in_dim") = Encode::Battle::Pokemon::n_dim;
   m.attr("active_in_dim") = Encode::Battle::Active::n_dim;
@@ -581,11 +462,6 @@ PYBIND11_MODULE(train, m) {
   m.attr("policy_hidden_dim") = NN::Battle::Default::policy_hidden_dim;
   m.attr("value_hidden_dim") = NN::Battle::Default::value_hidden_dim;
   m.attr("policy_out_dim") = Encode::Battle::Policy::n_dim;
-
-  // Build net hyperparams
-  m.attr("build_policy_hidden_dim") = NN::Build::Default::policy_hidden_dim;
-  m.attr("build_value_hidden_dim") = NN::Build::Default::value_hidden_dim;
-  m.attr("build_max_actions") = Py::Build::Tensorizer<>::max_actions;
   // m.attr("active_dim_labels") =
   //     dim_labels_to_vec(Encode::Battle::Active::dim_labels);
   // m.attr("pokemon_dim_labels") =

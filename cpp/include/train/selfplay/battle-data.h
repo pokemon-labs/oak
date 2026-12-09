@@ -12,7 +12,7 @@
 
 #include <encode/tokens/tokens.h>
 #include <showdown/self-play.h>
-#include <train/battle/compressed-frames.h>
+#include <train/compressed-frames.h>
 
 namespace Train::SelfPlay {
 

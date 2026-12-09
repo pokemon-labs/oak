@@ -46,9 +46,9 @@
 #include <cstring>
 #include <stdexcept>
 
-#include <encode/battle/battle.h>
-#include <encode/battle/key.h>
-#include <encode/battle/policy.h>
+#include <encode/battle.h>
+#include <encode/key.h>
+#include <encode/policy.h>
 #include <encode/tokens/pi4.h>
 #include <encode/tokens/rby5.h>
 #include <encode/tokens/state-tokens.h>

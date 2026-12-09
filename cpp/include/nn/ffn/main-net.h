@@ -1,6 +1,6 @@
 #pragma once
 
-#include <encode/battle/policy.h>
+#include <encode/policy.h>
 #include <nn/affine.h>
 
 #include <cassert>

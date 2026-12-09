@@ -101,9 +101,6 @@ using EmbeddingNet = FeedForwardNetwork<Affine<Eigen::ColMajor>, Affine<>>;
 using EmbeddingNet3 =
     FeedForwardNetwork<Affine<Eigen::ColMajor>, Affine<>, Affine<>>;
 
-using TeamBuildingNet =
-    FeedForwardNetwork<Affine<Eigen::ColMajor>, Affine<>, Affine<>>;
-
 // gives the FFNs the 'module' interface of the Battle::Network refactor
 // i.e. only one activation param
 template <Activation last = Activation::same>

@@ -8,14 +8,13 @@ import sys
 from typing import Dict
 
 parser = argparse.ArgumentParser(
-    description="Reinforcement learning using a generate process and battle.py (and optionally build.py)",
+    description="Reinforcement learning using a generate process and battle.py",
     formatter_class=argparse.ArgumentDefaultsHelpFormatter,
 )
 
 
 generate_parser = parser.add_argument_group("Data generation training arguments")
 battle_parser = parser.add_argument_group("Battle network training arguments")
-build_parser = parser.add_argument_group("Build network training arguments")
 
 
 generate_parser.add_argument(
@@ -36,12 +35,6 @@ generate_parser.add_argument(
     type=str,
     default="",
     help="Override generate eval (e.g. 'fp' or 'mc'); defaults to training network",
-)
-generate_parser.add_argument(
-    "--build-network-path",
-    type=str,
-    default="",
-    help="Initial build network ('' = random initial)",
 )
 generate_parser.add_argument(
     "--budget",
@@ -114,37 +107,10 @@ generate_parser.add_argument(
     help="Min prob of action before clamping to 0",
 )
 generate_parser.add_argument("--teams", type=str, default="", help="Path to teams file")
-generate_parser.add_argument(
-    "--max-pokemon",
-    type=int,
-    default=6,
-    # help="Min prob of action before clamping to 0",
-)
-generate_parser.add_argument(
-    "--pokemon-delete-prob",
-    type=float,
-    default=0,
-)
-generate_parser.add_argument(
-    "--team-modify-prob",
-    type=float,
-    default=0,
-)
-generate_parser.add_argument(
-    "--move-delete-prob",
-    type=float,
-    default=0,
-)
-generate_parser.add_argument(
-    "--battle-skip-prob",
-    type=float,
-    default=0,
-)
 
-# get args from battle.py/build.py
+# get args from battle.py
 import oak.common_args
 import oak.scripts.battle
-import oak.scripts.build
 
 battle_parser.add_argument(
     "--min-iterations",
@@ -156,9 +122,6 @@ battle_parser.add_argument(
 oak.common_args.add_common_args(battle_parser, "", True)
 oak.scripts.battle.add_local_args(battle_parser, "", True)
 
-oak.common_args.add_common_args(build_parser, "build", True)
-oak.scripts.build.add_local_args(build_parser, "build", True)
-
 
 def main():
 
@@ -167,11 +130,6 @@ def main():
     use_battle: bool = args.network_path != "mc"
     if not use_battle:
         print("Skipping battle.py")
-    use_build: bool = (args.team_modify_prob > 0) and (
-        (args.pokemon_delete_prob > 0) or (args.move_delete_prob > 0)
-    )
-    if not use_build:
-        print("Skipping build.py")
 
     import oak
     import torch
@@ -180,8 +138,6 @@ def main():
     # arg set
     if args.device is None:
         args.device = "cuda" if torch.cuda.is_available() else "cpu"
-    if args.build_device is None:
-        args.build_device = "cuda" if torch.cuda.is_available() else "cpu"
     if args.t1_budget is None:
         args.t1_budget = args.budget
     if args.fast_search_prob > 0 and args.fast_budget >= args.budget:
@@ -193,10 +149,8 @@ def main():
     os.makedirs(working_dir, exist_ok=False)
     oak.util.save_args(args, working_dir)
     network_path = os.path.join(working_dir, "current.battle.net")
-    build_network_path = os.path.join(working_dir, "current.build.net")
     data_dir = os.path.join(working_dir, "generate")
     nets_dir = os.path.join(working_dir, "nets")
-    build_nets_dir = os.path.join(working_dir, "build_nets")
 
     # load/save initial dirs
     if use_battle:
@@ -230,17 +184,6 @@ def main():
                 )
             network.write_parameters(f)
 
-    if use_build:
-        with open(build_network_path, "wb") as f:
-            build_network = oak.torch.BuildNetwork(
-                args.build_policy_hidden_dim, args.build_value_hidden_dim
-            )
-            if args.build_network_path != "":
-                print(f"Reading initial build network from {args.build_network_path}")
-                with open(args.build_network_path, "rb") as g:
-                    build_network.read_parameters(g)
-            build_network.write_parameters(f)
-
     generate_cmd = [
         sys.executable,
         "-u",
@@ -263,12 +206,6 @@ def main():
         f"--max-battle-length={args.max_battle_length}",
         f"--fast-search-prob={args.fast_search_prob}",
         f"--teams={args.teams}",
-        f"--max-pokemon={args.max_pokemon}",
-        f"--team-modify-prob={args.team_modify_prob}",
-        f"--pokemon-delete-prob={args.pokemon_delete_prob}",
-        f"--move-delete-prob={args.move_delete_prob}",
-        f"--battle-skip-prob={args.battle_skip_prob}",
-        f"--build-network-path={build_network_path}",
         f"--forfeit-value={args.forfeit_value}",
         f"--forfeit-n={args.forfeit_n}",
     ]
@@ -276,7 +213,7 @@ def main():
     def get_common_cmd(args, prefix):
         p = prefix or ""
         cmd = [
-            f"--network-path={network_path if prefix == '' else build_network_path}",
+            f"--network-path={network_path}",
             f"--data-dir={data_dir}",
             "--in-place",
             f"--device={getattr(args, f'{p}device')}",
@@ -333,28 +270,6 @@ def main():
     if args.clamp_parameters:
         battle_cmd.append("--clamp-parameters")
 
-    build_cmd = (
-        [
-            sys.executable,
-            "-u",
-            "-m",
-            "oak.scripts.build",
-            f"--dir={build_nets_dir}",
-        ]
-        + get_common_cmd(args, "build_")
-        + [
-            f"--trajectories-per-step={args.build_trajectories_per_step}",
-            f"--keep-prob={args.build_keep_prob}",
-            f"--value-weight={args.build_value_weight}",
-            f"--policy-loss-weight={args.build_policy_loss_weight}",
-            f"--value-loss-weight={args.build_value_loss_weight}",
-            f"--entropy-loss-weight={args.build_entropy_loss_weight}",
-            f"--gamma={args.build_gamma}",
-            f"--lam={args.build_lam}",
-            f"--clip-eps={args.build_clip_eps}",
-        ]
-    )
-
     if args.discrete:
         generate_cmd.append("--quantize")
         battle_cmd.append("--discrete")
@@ -379,18 +294,7 @@ def main():
             start_new_session=True,
         )
 
-    build_proc = None
-    if use_build:
-        build_proc = subprocess.Popen(
-            build_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=False,
-            bufsize=1,
-            start_new_session=True,
-        )
-
-    procs = [(generate_proc, "GEN"), (battle_proc, "BATTLE"), (build_proc, "TEAM")]
+    procs = [(generate_proc, "GEN"), (battle_proc, "BATTLE")]
 
     def stream(prefix, pipe):
         for line in iter(pipe.readline, b""):

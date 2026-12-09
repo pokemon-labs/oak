@@ -1,6 +1,6 @@
 #pragma once
 
-#include <train/battle/compressed-frames.h>
+#include <train/compressed-frames.h>
 
 #include <array>
 
