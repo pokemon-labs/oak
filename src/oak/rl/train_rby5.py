@@ -84,6 +84,7 @@ class Config:
     schedule_decisions: float = 5e6
     weight_decay: float = 0.0
     max_grad_norm: float = 0.267
+    adv_filt_mode: str = "abs"  # "abs" (top |adv|) or "random" (uniform subsample)
     adv_filt_rate: float = 0.5
     adv_filt_thresh: float = 0.01
     ema_decay: float = 0.98
@@ -122,6 +123,14 @@ class Learner:
             raise ValueError(
                 f"train_rby5 requires an rby5 size ({list(rby5net.SIZES)}), "
                 f"got {cfg.size!r}"
+            )
+        if cfg.adv_filt_mode not in ("abs", "random"):
+            raise ValueError(
+                f"--adv_filt_mode {cfg.adv_filt_mode!r}: must be 'abs' or 'random'"
+            )
+        if not (0.0 <= cfg.adv_filt_rate < 1.0):
+            raise ValueError(
+                f"--adv_filt_rate {cfg.adv_filt_rate!r}: must be in [0, 1)"
             )
         self.cfg = cfg
         self.dev = torch.device(cfg.device)
@@ -188,19 +197,25 @@ class Learner:
             )
             if cfg.sarsa_adv:
                 adv = (1.0 - cfg.sarsa_adv) * adv + cfg.sarsa_adv * q_adv
-        threshold = max(
-            (
-                float(adv.abs().quantile(cfg.adv_filt_rate))
-                if len(adv) < 2**24
-                else float(
-                    adv.abs()[torch.randperm(len(adv), device=gd)[: 2**24]].quantile(
-                        cfg.adv_filt_rate
+        if cfg.adv_filt_mode == "random":
+            threshold = 0.0
+            n_keep = max(1, int(round(N * (1.0 - cfg.adv_filt_rate))))
+            ids = rng.permutation(N)[:n_keep]
+        else:
+            threshold = max(
+                (
+                    float(adv.abs().quantile(cfg.adv_filt_rate))
+                    if len(adv) < 2**24
+                    else float(
+                        adv.abs()[
+                            torch.randperm(len(adv), device=gd)[: 2**24]
+                        ].quantile(cfg.adv_filt_rate)
                     )
-                )
-            ),
-            cfg.adv_filt_thresh,
-        )
-        keep = (adv.abs() >= threshold).cpu().numpy()
+                ),
+                cfg.adv_filt_thresh,
+            )
+            keep = (adv.abs() >= threshold).cpu().numpy()
+            ids = rng.permutation(np.flatnonzero(keep))
         step = self.schedule_step()
         lr = power_schedule(cfg.lr_coef, step, cfg.lr_decay, cfg.lr_ceil, cfg.lr_floor)
         temperature = power_schedule(
@@ -218,7 +233,7 @@ class Learner:
             schedule_step=step,
             adv_threshold=threshold,
             decisions=N,
-            kept=int(keep.sum()),
+            kept=int(len(ids)),
             **q_stats,
         )
         ta = time.perf_counter()
@@ -246,7 +261,6 @@ class Learner:
         sums, steps = {}, 0
         self.net.train()
         t1 = time.perf_counter()
-        ids = rng.permutation(np.flatnonzero(keep))
         for s in range(0, len(ids), cfg.minibatch):
             group = ids[s : s + cfg.minibatch]
             micros = (
