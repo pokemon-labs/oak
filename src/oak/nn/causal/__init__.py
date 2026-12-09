@@ -1,1 +1,1 @@
-"""Causal Showdown-view transformer policy (PyTorch and torch-free C++/Metal backends)."""
+"""Causal Showdown-view transformer policy (PyTorch)."""
