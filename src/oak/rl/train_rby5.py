@@ -84,9 +84,11 @@ class Config:
     schedule_decisions: float = 5e6
     weight_decay: float = 0.0
     max_grad_norm: float = 0.267
-    adv_filt_mode: str = "abs"  # "abs" (top |adv|) or "random" (uniform subsample)
+    adv_filt_mode: str = "abs"  # "abs" (top |adv|), "random", or "q_spread"
     adv_filt_rate: float = 0.5
     adv_filt_thresh: float = 0.01
+    adv_filt_floor: float = 0.1  # q_spread: random floor fraction of N
+    adv_filt_warmup: int = 15  # q_spread: warmup iterations (uniform random keep)
     ema_decay: float = 0.98
     magnet: str = "attack_switch"  # "attack_switch" or "uniform"
     anchors: list = field(default_factory=lambda: ["random", "maxdamage"])
@@ -124,14 +126,28 @@ class Learner:
                 f"train_rby5 requires an rby5 size ({list(rby5net.SIZES)}), "
                 f"got {cfg.size!r}"
             )
-        if cfg.adv_filt_mode not in ("abs", "random"):
+        if cfg.adv_filt_mode not in ("abs", "random", "q_spread"):
             raise ValueError(
-                f"--adv_filt_mode {cfg.adv_filt_mode!r}: must be 'abs' or 'random'"
+                f"--adv_filt_mode {cfg.adv_filt_mode!r}: must be 'abs', 'random', or 'q_spread'"
             )
         if not (0.0 <= cfg.adv_filt_rate < 1.0):
             raise ValueError(
                 f"--adv_filt_rate {cfg.adv_filt_rate!r}: must be in [0, 1)"
             )
+        if cfg.adv_filt_mode == "q_spread":
+            if not cfg.expected_sarsa:
+                raise ValueError(
+                    "--adv_filt_mode 'q_spread' requires --expected_sarsa true"
+                )
+            r_keep = 1.0 - cfg.adv_filt_rate
+            if not (0.0 <= cfg.adv_filt_floor <= r_keep):
+                raise ValueError(
+                    f"--adv_filt_floor {cfg.adv_filt_floor!r}: must be in [0, {r_keep:.4g}]"
+                )
+            if cfg.adv_filt_warmup < 0:
+                raise ValueError(
+                    f"--adv_filt_warmup {cfg.adv_filt_warmup!r}: must be >= 0"
+                )
         self.cfg = cfg
         self.dev = torch.device(cfg.device)
         self.net = rby5net.make_net(cfg.size, q_head=cfg.expected_sarsa).to(self.dev)
@@ -195,12 +211,46 @@ class Learner:
                 adv_q_std=float(q_adv.std()),
                 adv_q_gae_corr=corr,
             )
+            if data.q_spread is not None:
+                qs = np.asarray(data.q_spread, dtype=np.float64)
+                q_stats["q_spread_mean"] = float(qs.mean())
+                q_stats["q_spread_std"] = float(qs.std())
             if cfg.sarsa_adv:
                 adv = (1.0 - cfg.sarsa_adv) * adv + cfg.sarsa_adv * q_adv
         if cfg.adv_filt_mode == "random":
             threshold = 0.0
             n_keep = max(1, int(round(N * (1.0 - cfg.adv_filt_rate))))
             ids = rng.permutation(N)[:n_keep]
+        elif cfg.adv_filt_mode == "q_spread":
+            r_keep = 1.0 - cfg.adv_filt_rate
+            n_keep = max(1, int(round(N * r_keep)))
+            if self.it < cfg.adv_filt_warmup:
+                threshold = 0.0
+                ids = rng.permutation(N)[:n_keep]
+            else:
+                s = np.asarray(data.q_spread, dtype=np.float32)
+                n_top = min(
+                    n_keep, max(0, int(round(N * (r_keep - cfg.adv_filt_floor))))
+                )
+                n_rand = n_keep - n_top
+                if n_top == 0:
+                    threshold = 0.0
+                    ids = rng.permutation(N)[:n_keep]
+                elif n_top >= N:
+                    threshold = float(s.min())
+                    ids = rng.permutation(N)
+                else:
+                    perm = rng.permutation(N)
+                    part = np.argpartition(s[perm], N - n_top)
+                    top_idx = perm[part[N - n_top :]]
+                    rest_idx = perm[part[: N - n_top]]
+                    threshold = float(s[perm[part[N - n_top]]])
+                    if n_rand > 0:
+                        rand_idx = rng.choice(rest_idx, size=n_rand, replace=False)
+                        ids = np.concatenate([top_idx, rand_idx])
+                    else:
+                        ids = top_idx.copy()
+                    rng.shuffle(ids)
         else:
             threshold = max(
                 (
@@ -421,8 +471,16 @@ class Learner:
             team_counts=team_counts,
             pairs=pairs.state() if pairs is not None else None,
         )
-        torch.save(ck, path + ".tmp")
-        os.replace(path + ".tmp", path)
+        tmp = path + ".tmp"
+        try:
+            torch.save(ck, tmp)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
     def load(self, ck):
         if ck["config"]["size"] != self.cfg.size:

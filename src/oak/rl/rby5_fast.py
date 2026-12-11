@@ -50,6 +50,7 @@ class Rby5Data:
     truncated: np.ndarray  # bool[G] True iff capped under "bootstrap"
     q_exp: np.ndarray | None = None  # float32[N] in (0, 1)
     q_pick: np.ndarray | None = None  # float32[N] in (0, 1)
+    q_spread: np.ndarray | None = None  # float32[N] in [0, 1], [-1, 1] value scale
 
 
 class FlatBuffer:
@@ -104,6 +105,8 @@ class FlatBuffer:
         if q_extra:
             part["q_exp"] = q_extra["q_exp"]
             part["q_pick"] = q_extra["q_pick"]
+            if "q_spread" in q_extra:
+                part["q_spread"] = q_extra["q_spread"]
         self.parts.append(part)
         self.size += D
 
@@ -206,6 +209,11 @@ class FlatBuffer:
             q_pick=(
                 np.ascontiguousarray(cat["q_pick"][rows]) if "q_pick" in cat else None
             ),
+            q_spread=(
+                np.ascontiguousarray(cat["q_spread"][rows])
+                if "q_spread" in cat
+                else None
+            ),
         )
 
         keep = np.flatnonzero(~ended)
@@ -244,6 +252,7 @@ class FlatBuffer:
         truncated = (capped[rows[start]] & (self.at_cap == "bootstrap")).astype(bool)
 
         has_q = "q_exp" in self.parts[0]
+        has_qs = "q_spread" in self.parts[0]
         data = Rby5Data(
             u8=np.ascontiguousarray(self._col("u8", rows, offsets)),
             i16=np.ascontiguousarray(self._col("i16", rows, offsets)),
@@ -264,6 +273,11 @@ class FlatBuffer:
             q_pick=(
                 np.ascontiguousarray(self._col("q_pick", rows, offsets))
                 if has_q
+                else None
+            ),
+            q_spread=(
+                np.ascontiguousarray(self._col("q_spread", rows, offsets))
+                if has_qs
                 else None
             ),
         )
@@ -347,7 +361,11 @@ class Rby5Actor:
         D = len(obs["player"])
         if D == 0:
             empty_q = (
-                {"q_exp": np.zeros(0, np.float32), "q_pick": np.zeros(0, np.float32)}
+                {
+                    "q_exp": np.zeros(0, np.float32),
+                    "q_pick": np.zeros(0, np.float32),
+                    "q_spread": np.zeros(0, np.float32),
+                }
                 if self.q
                 else None
             )
@@ -371,10 +389,11 @@ class Rby5Actor:
         pick = torch.multinomial(p, 1).squeeze(-1)
         extra = None
         if self.q:
-            q_exp, q_pick = rollout_q_stats(p, out[2], pick)
+            q_exp, q_pick, q_spread = rollout_q_stats(p, out[2], pick)
             extra = {
                 "q_exp": q_exp.cpu().numpy(),
                 "q_pick": q_pick.cpu().numpy(),
+                "q_spread": q_spread.cpu().numpy(),
             }
         return (
             pick.to(torch.uint8).cpu().numpy(),
@@ -457,12 +476,10 @@ class Rby5AsyncActor:
             ),
         }
         if self.q:
-            out["q_exp"] = torch.empty(
-                (C,), dtype=torch.float32, device=device, pin_memory=pin
-            )
-            out["q_pick"] = torch.empty(
-                (C,), dtype=torch.float32, device=device, pin_memory=pin
-            )
+            for k in ("q_exp", "q_pick", "q_spread"):
+                out[k] = torch.empty(
+                    (C,), dtype=torch.float32, device=device, pin_memory=pin
+                )
         return out
 
     def _net_step_eager(self, u8: torch.Tensor, i16: torch.Tensor, legal: torch.Tensor):
@@ -493,7 +510,9 @@ class Rby5AsyncActor:
             "value": value,
         }
         if self.q:
-            out["q_exp"], out["q_pick"] = rollout_q_stats(p, q_all, pick)
+            out["q_exp"], out["q_pick"], out["q_spread"] = rollout_q_stats(
+                p, q_all, pick
+            )
         return out
 
     def _bucket(self, D: int) -> int:
@@ -554,7 +573,11 @@ class Rby5AsyncActor:
         slot, D = handle
         if D == 0:
             empty_q = (
-                {"q_exp": np.zeros(0, np.float32), "q_pick": np.zeros(0, np.float32)}
+                {
+                    "q_exp": np.zeros(0, np.float32),
+                    "q_pick": np.zeros(0, np.float32),
+                    "q_spread": np.zeros(0, np.float32),
+                }
                 if self.q
                 else None
             )
@@ -568,7 +591,7 @@ class Rby5AsyncActor:
             self.events[slot].synchronize()
         out = self.pin_out[slot]
         extra = (
-            {k: out[k][:D].numpy().copy() for k in ("q_exp", "q_pick")}
+            {k: out[k][:D].numpy().copy() for k in ("q_exp", "q_pick", "q_spread")}
             if self.q
             else None
         )

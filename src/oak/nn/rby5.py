@@ -571,13 +571,18 @@ def magnet_safe_logp(
 
 def rollout_q_stats(
     p: torch.Tensor, q_all: torch.Tensor, pick: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Expected SARSA rollout statistics `(q_exp [B], q_pick [B])` in `(0, 1)`."""
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Expected SARSA rollout statistics `(q_exp [B], q_pick [B], q_spread [B])`.
+
+    `q_exp` and `q_pick` are in `(0, 1)`; `q_spread` is the policy-weighted L1
+    spread on the `[-1, 1]` value scale (`2 * sum_a p(a) |Q_prob(a) - q_exp|`).
+    """
     probs_q = torch.sigmoid(q_all.float())
     q_exp = (p * probs_q).sum(dim=-1)
     idx = torch.arange(p.shape[0], device=p.device)
     q_pick = probs_q[idx, pick.long()]
-    return q_exp, q_pick
+    q_spread = 2.0 * (p * (probs_q - q_exp.unsqueeze(-1)).abs()).sum(dim=-1)
+    return q_exp, q_pick, q_spread
 
 
 @torch.no_grad()
