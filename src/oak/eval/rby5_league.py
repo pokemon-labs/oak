@@ -59,33 +59,39 @@ def prepare_teams(
     *,
     pool_files: list[str] | None = None,
     split: bool = True,
+    top_teams: int = 150,
 ) -> tuple[list[str], list[str]]:
     """Returns `(pool_team_files, game_team_files)`.
 
-    When `pool_files` is omitted and `split=True`, splits the combined teams in
-    half so the belief sampler never has the exact opponent teams in its pool.
+    When `top_teams > 0`, takes only the first `top_teams` teams (e.g. top 150
+    of `oak1500.txt`). When `pool_files` is omitted and `split=True`, splits
+    even/odd interleaved (`[::2]` pool, `[1::2]` games) so both halves have
+    matching team quality with zero overlap.
     """
     if pool_files:
         return list(pool_files), list(team_files)
-    if not split:
-        return list(team_files), list(team_files)
 
     pool_path = os.path.join(out_dir, "pool_teams.txt")
     game_path = os.path.join(out_dir, "game_teams.txt")
-    if os.path.exists(pool_path) and os.path.exists(game_path):
+    if split and os.path.exists(pool_path) and os.path.exists(game_path):
         return [pool_path], [game_path]
+    if not split and top_teams <= 0:
+        return list(team_files), list(team_files)
 
     blocks: list[str] = []
     for tf in team_files:
         text = open(tf).read()
         blocks.extend("=== " + b for b in text.split("=== ")[1:])
-    if len(blocks) < 2:
-        return list(team_files), list(team_files)
-    half = len(blocks) // 2
+    if top_teams > 0:
+        blocks = blocks[:top_teams]
+    if not split or len(blocks) < 2:
+        with open(game_path, "w") as f:
+            f.write("".join(blocks))
+        return [game_path], [game_path]
     with open(pool_path, "w") as f:
-        f.write("".join(blocks[:half]))
+        f.write("".join(blocks[::2]))
     with open(game_path, "w") as f:
-        f.write("".join(blocks[half:]))
+        f.write("".join(blocks[1::2]))
     return [pool_path], [game_path]
 
 
@@ -1312,6 +1318,7 @@ def run_league(args: argparse.Namespace) -> None:
         args.dir,
         pool_files=args.pool_teams or None,
         split=not args.no_split_teams,
+        top_teams=args.top_teams,
     )
 
     net = rby5net.load_net(args.ckpt, dev, weights=args.weights)
@@ -1464,6 +1471,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--standings", default="", help="Print DIR standings and exit")
     ap.add_argument("--teams", nargs="+", default=["src/oak/arena/oak1500.txt"])
     ap.add_argument("--pool_teams", nargs="+", default=[])
+    ap.add_argument(
+        "--top_teams",
+        type=int,
+        default=150,
+        help="Take only the first N teams from --teams (0 = all)",
+    )
     ap.add_argument("--no_split_teams", action="store_true")
     ap.add_argument("--weights", default="ema", choices=["ema", "net"])
     ap.add_argument("--tiers", default="2000,4000,8000", help="Nominal infs/root tiers")
