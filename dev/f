@@ -6,6 +6,7 @@ clang-format -i \
     cpp/include/train/*.h cpp/include/train/selfplay/*.h \
     cpp/include/py/*.h cpp/include/py/libpkmn/*.h \
     cpp/include/nn/*.h cpp/include/nn/ffn/*.h cpp/include/nn/ffn/quantized/*.h \
+    cpp/include/nn/rby5/*.h \
     cpp/include/encode/*.h cpp/include/encode/tokens/*.h \
     cpp/include/format/*.h cpp/include/format/cart/*.h cpp/include/format/ou/*.h \
     cpp/include/teams/*.h \
@@ -14,4 +15,5 @@ clang-format -i \
 black src/oak/*.py src/oak/search/*.py src/oak/search/mmd/*.py \
     src/oak/nn/*.py src/oak/nn/causal/*.py \
     src/oak/rl/*.py src/oak/distill/*.py src/oak/eval/*.py \
+    src/oak/arena/*.py \
     src/oak/scripts/*.py src/oak/bot/*.py dev/*.py tests/*.py tests/mmd/*.py setup.py
