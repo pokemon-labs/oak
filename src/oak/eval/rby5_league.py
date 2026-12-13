@@ -1053,17 +1053,20 @@ class TieredLeague:
 
         # 2. Mutate to refill any tier below target pop_per_tier
         seen = set(self.configs.keys())
+        name_idx = {nm: idx for idx, nm in enumerate(r["names"])}
         for t in self.tiers:
             target = self.pop_per_tier[t]
             act = self.active_in_tier(t)
-            while len(act) < target and act:
-                # Weight parents by P(tier_top) + small floor
-                weights = np.array(
-                    [float(r["p_tier_top"][r["names"].index(n)]) + 0.05 for n in act],
-                    dtype=np.float64,
-                )
-                weights /= weights.sum()
-                parent_name = str(self.rng.choice(act, p=weights))
+            parents = [n for n in act if n in name_idx]
+            if not parents:
+                continue
+            weights = np.array(
+                [float(r["p_tier_top"][name_idx[n]]) + 0.05 for n in parents],
+                dtype=np.float64,
+            )
+            weights /= weights.sum()
+            while len(act) < target:
+                parent_name = str(self.rng.choice(parents, p=weights))
                 child = mutate_spec(
                     self.configs[parent_name]["spec"], self.methods, seen, self.rng
                 )
@@ -1083,6 +1086,23 @@ class TieredLeague:
 
         if changed:
             self._save_configs()
+            # Refresh rating dict so newly added children are present in r["names"]
+            names = list(self.configs.keys())
+            if "plain" in names and names[0] != "plain":
+                names.remove("plain")
+                names.insert(0, "plain")
+            tiers_by_name = {n: self.configs[n]["spec"].tier for n in names}
+            active = {n for n, rec in self.configs.items() if rec["active"]}
+            r = rate_tiered(
+                names,
+                tiers_by_name,
+                active,
+                self.games,
+                boot=200,
+                seed=len(self.games),
+                min_games=self.min_games,
+            )
+            self.last_rating = r
         return r
 
     def pick_next_matchup(self, in_flight: list[tuple[str, str]]) -> tuple[str, str]:
@@ -1145,7 +1165,7 @@ class TieredLeague:
         def tier_load(t: int) -> float:
             act = self.active_in_tier(t)
             g_cnt = sum(
-                (r["counts"][n] if r else 0) + inflight_counts.get(n, 0) * 8
+                (r["counts"].get(n, 0) if r else 0) + inflight_counts.get(n, 0) * 8
                 for n in act
             )
             if self.tier_balance == "compute":
@@ -1166,13 +1186,15 @@ class TieredLeague:
             n
             for n in act
             if n != leader
-            and ((r["sprt_pairs"][n] if r else 0) + inflight_counts.get(n, 0) * 4)
+            and (
+                (r["sprt_pairs"].get(n, 0) if r else 0) + inflight_counts.get(n, 0) * 4
+            )
             < self.fast_track_pairs
         ]
         if newcomers:
             a = min(
                 newcomers,
-                key=lambda n: (r["sprt_pairs"][n] if r else 0)
+                key=lambda n: (r["sprt_pairs"].get(n, 0) if r else 0)
                 + inflight_counts.get(n, 0) * 4
                 + float(self.rng.random()) * 0.5,
             )
@@ -1182,8 +1204,11 @@ class TieredLeague:
         if r is not None and len(r["samples"]) > 1:
             s_idx = int(self.rng.integers(len(r["samples"])))
             samp = r["samples"][s_idx]
+            name_idx = {nm: idx for idx, nm in enumerate(r["names"])}
             ranked = sorted(
-                act, key=lambda n: float(samp[r["names"].index(n)]), reverse=True
+                act,
+                key=lambda n: float(samp[name_idx[n]]) if n in name_idx else 0.0,
+                reverse=True,
             )
             a = ranked[0]
             # Pick opponent from top contenders, preferring least-played pair
