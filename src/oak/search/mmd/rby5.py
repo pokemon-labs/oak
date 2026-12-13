@@ -23,6 +23,11 @@ from oak.nn.rby5 import (
     safe_policy_probs,
 )
 from oak.search.mmd.solver import SearchConfig, cell_means, mmd
+from oak.search.rby5_gpu import (
+    Rby5Evaluator,
+    round_budgets,
+    solve_mmd_roots,
+)
 
 MOVE, SWITCH = 1, 2
 
@@ -69,11 +74,28 @@ class Rby5Search:
         amp: bool = True,
         ratio: float = 0.1,
         seed: int = 0,
+        *,
+        compile: bool | None = None,
+        evaluator: Rby5Evaluator | None = None,
     ):
         self.net = net
         self.device = torch.device(device)
         self.cfg = cfg
         self.amp = amp
+        self.eval = (
+            evaluator
+            if evaluator is not None
+            else Rby5Evaluator(
+                net,
+                self.device,
+                amp=amp,
+                act_rows=(
+                    max(cfg.act_rows, 4096) if cfg.act_rows == 1024 else cfg.act_rows
+                ),
+                compile=compile,
+                graphs=cfg.graphs,
+            )
+        )
         self.r = oak_env.Rby5Rollouts(
             list(teams), shards=shards, threads=threads, ratio=ratio
         )
@@ -96,45 +118,18 @@ class Rby5Search:
     def _eval_policy(
         self, u8: np.ndarray, i16: np.ndarray, legal: np.ndarray
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        D = len(u8)
-        dev = self.device
-        rows = self.cfg.act_rows
-        lps, ps = [], []
-        self.net.eval()
-        for i in range(0, D, rows):
-            sl = slice(i, min(i + rows, D))
-            u = torch.from_numpy(np.ascontiguousarray(u8[sl])).to(dev)
-            x = torch.from_numpy(np.ascontiguousarray(i16[sl])).to(dev)
-            m = torch.from_numpy(np.ascontiguousarray(legal[sl])).to(dev)
-            with torch.autocast(
-                dev.type, torch.bfloat16, enabled=self.amp and dev.type == "cuda"
-            ):
-                logits, _ = self.net(u, x, m, with_q=False)
-            _, safe_lp, p = safe_policy_probs(logits, m)
-            lps.append(safe_lp)
-            ps.append(p)
-        return torch.cat(lps, dim=0), torch.cat(ps, dim=0)
+        safe_lp_np = self.eval.eval_policy_logp(u8, i16, legal)
+        safe_lp = torch.from_numpy(safe_lp_np).to(self.device)
+        m = torch.from_numpy(np.ascontiguousarray(legal)).to(self.device)
+        p = torch.where(m, safe_lp.exp(), 0.0)
+        return safe_lp, p
 
     @torch.no_grad()
     def _eval_value(
         self, u8: np.ndarray, i16: np.ndarray, legal: np.ndarray
     ) -> torch.Tensor:
-        D = len(u8)
-        dev = self.device
-        rows = self.cfg.act_rows
-        vals = []
-        self.net.eval()
-        for i in range(0, D, rows):
-            sl = slice(i, min(i + rows, D))
-            u = torch.from_numpy(np.ascontiguousarray(u8[sl])).to(dev)
-            x = torch.from_numpy(np.ascontiguousarray(i16[sl])).to(dev)
-            m = torch.from_numpy(np.ascontiguousarray(legal[sl])).to(dev)
-            with torch.autocast(
-                dev.type, torch.bfloat16, enabled=self.amp and dev.type == "cuda"
-            ):
-                v_logits = self.net(u, x, m, value_only=True)
-            vals.append(win_minus_loss(v_logits))
-        return torch.cat(vals, dim=0)
+        vals_np = self.eval.eval_values(u8, i16, legal)
+        return torch.from_numpy(vals_np).to(self.device)
 
     @torch.no_grad()
     def _rollout_loop(self, seed: int) -> int:
@@ -147,20 +142,16 @@ class Rby5Search:
             leaf_idx = np.flatnonzero(out["leaf"] != 0)
             act_idx = np.flatnonzero(out["leaf"] == 0)
             if len(leaf_idx):
-                v = self._eval_value(
+                values[leaf_idx] = self.eval.eval_values(
                     out["u8"][leaf_idx],
                     out["i16"][leaf_idx],
                     out["legal"][leaf_idx],
                 )
-                values[leaf_idx] = v.cpu().numpy().astype(np.float32)
             if len(act_idx):
-                _, p = self._eval_policy(
+                picks[act_idx] = self.eval.sample_actions(
                     out["u8"][act_idx],
                     out["i16"][act_idx],
                     out["legal"][act_idx],
-                )
-                picks[act_idx] = (
-                    torch.multinomial(p, 1).squeeze(-1).to(torch.uint8).cpu().numpy()
                 )
             out = self.r.step(picks, values)
             steps += 1
@@ -443,11 +434,11 @@ class Rby5Search:
                 )
             )
 
-        per_round = max(1, c.joint_budget // max(1, c.rounds))
+        rd_budgets = round_budgets(c.joint_budget, c.rounds)
         iters = []
         steps = 0
         rng = np.random.default_rng(seed)
-        for rd in range(c.rounds):
+        for rd, per_round in enumerate(rd_budgets):
             cells = []
             for i, x in enumerate(roots):
                 p1 = np.exp(self._marginal(x, "l1", "m1", "g1"))
@@ -479,7 +470,19 @@ class Rby5Search:
                 )
                 np.add.at(x["total"], at, vals["value"][m])
                 np.add.at(x["count"], at, 1)
-                iters.append(self._solve(x, lam1, lam2))
+            iters.extend(
+                solve_mmd_roots(
+                    roots,
+                    lam1,
+                    lam2,
+                    joint_mode=c.joint_mode,
+                    shrink=c.shrink,
+                    eta=c.eta,
+                    mmd_iters=c.mmd_iters,
+                    mmd_tol=c.mmd_tol,
+                    extra=c.extra,
+                )
+            )
             tic = self._lap(tic, "update")
 
         picks = np.zeros(D, np.uint8)
@@ -598,8 +601,26 @@ class Rby5SearchAgent:
         pass
 
     def act(self, env, obs, rows) -> np.ndarray:
-        a, _, _ = self.search.run_selfplay(env, obs, rows, greedy=self.greedy)
-        a_np = a.astype(np.int64)
+        rows = np.asarray(rows, np.int64)
+        a_np = np.zeros(len(rows), dtype=np.int64)
+        if "game" in obs:
+            live = np.flatnonzero(obs["game"][rows] == 0)
+            dead = np.flatnonzero(obs["game"][rows] != 0)
+        else:
+            live = np.arange(len(rows), dtype=np.int64)
+            dead = np.zeros(0, dtype=np.int64)
+        if len(live):
+            a, _, _ = self.search.run_selfplay(env, obs, rows[live], greedy=self.greedy)
+            a_np[live] = a.astype(np.int64)
+        if len(dead):
+            r5 = env.rby5_obs()
+            drows = rows[dead]
+            a_np[dead] = self.search.eval.sample_actions(
+                r5["u8"][drows],
+                r5["i16"][drows],
+                r5["legal"][drows],
+                greedy=self.greedy,
+            ).astype(np.int64)
         ch = np.where(
             a_np < 4, ((a_np + 1) << 2) | MOVE, ((a_np - 2) << 2) | SWITCH
         ).astype(np.uint8)

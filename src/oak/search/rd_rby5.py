@@ -29,6 +29,11 @@ from oak import env as oak_env
 from oak.nn.rby5 import ACTIONS, Rby5Net, safe_policy_probs
 from oak.search.mmd.rby5 import win_minus_loss
 from oak.search.mmd.solver import cell_means
+from oak.search.rby5_gpu import (
+    Rby5Evaluator,
+    round_budgets,
+    solve_rd_matrix_roots,
+)
 
 MOVE, SWITCH = 1, 2
 
@@ -143,6 +148,10 @@ class Rby5RdSearch:
         amp: bool = True,
         ratio: float = 0.1,
         seed: int = 0,
+        *,
+        compile: bool | None = None,
+        graphs: bool = False,
+        evaluator: Rby5Evaluator | None = None,
     ):
         if cfg.mode not in ("matrix", "sample"):
             raise ValueError(f"Unknown RdConfig.mode: {cfg.mode!r}")
@@ -150,6 +159,20 @@ class Rby5RdSearch:
         self.device = torch.device(device)
         self.cfg = cfg
         self.amp = amp
+        self.eval = (
+            evaluator
+            if evaluator is not None
+            else Rby5Evaluator(
+                net,
+                self.device,
+                amp=amp,
+                act_rows=(
+                    max(cfg.act_rows, 4096) if cfg.act_rows == 1024 else cfg.act_rows
+                ),
+                compile=compile,
+                graphs=graphs,
+            )
+        )
         self.r = oak_env.Rby5Rollouts(
             list(teams), shards=shards, threads=threads, ratio=ratio
         )
@@ -168,45 +191,18 @@ class Rby5RdSearch:
     def _eval_policy_and_logits(
         self, u8: np.ndarray, i16: np.ndarray, legal: np.ndarray
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        D = len(u8)
-        dev = self.device
-        rows = self.cfg.act_rows
-        lps, ps = [], []
-        self.net.eval()
-        for i in range(0, D, rows):
-            sl = slice(i, min(i + rows, D))
-            u = torch.from_numpy(np.ascontiguousarray(u8[sl])).to(dev)
-            x = torch.from_numpy(np.ascontiguousarray(i16[sl])).to(dev)
-            m = torch.from_numpy(np.ascontiguousarray(legal[sl])).to(dev)
-            with torch.autocast(
-                dev.type, torch.bfloat16, enabled=self.amp and dev.type == "cuda"
-            ):
-                logits, _ = self.net(u, x, m, with_q=False)
-            _, safe_lp, p = safe_policy_probs(logits, m)
-            lps.append(safe_lp)
-            ps.append(p)
-        return torch.cat(lps, dim=0), torch.cat(ps, dim=0)
+        safe_lp_np = self.eval.eval_policy_logp(u8, i16, legal)
+        safe_lp = torch.from_numpy(safe_lp_np).to(self.device)
+        m = torch.from_numpy(np.ascontiguousarray(legal)).to(self.device)
+        p = torch.where(m, safe_lp.exp(), 0.0)
+        return safe_lp, p
 
     @torch.no_grad()
     def _eval_value(
         self, u8: np.ndarray, i16: np.ndarray, legal: np.ndarray
     ) -> torch.Tensor:
-        D = len(u8)
-        dev = self.device
-        rows = self.cfg.act_rows
-        vals = []
-        self.net.eval()
-        for i in range(0, D, rows):
-            sl = slice(i, min(i + rows, D))
-            u = torch.from_numpy(np.ascontiguousarray(u8[sl])).to(dev)
-            x = torch.from_numpy(np.ascontiguousarray(i16[sl])).to(dev)
-            m = torch.from_numpy(np.ascontiguousarray(legal[sl])).to(dev)
-            with torch.autocast(
-                dev.type, torch.bfloat16, enabled=self.amp and dev.type == "cuda"
-            ):
-                v_logits = self.net(u, x, m, value_only=True)
-            vals.append(win_minus_loss(v_logits))
-        return torch.cat(vals, dim=0)
+        vals_np = self.eval.eval_values(u8, i16, legal)
+        return torch.from_numpy(vals_np).to(self.device)
 
     @torch.no_grad()
     def _rollout_loop(self, seed: int) -> int:
@@ -219,20 +215,17 @@ class Rby5RdSearch:
             leaf_idx = np.flatnonzero(out["leaf"] != 0)
             act_idx = np.flatnonzero(out["leaf"] == 0)
             if len(leaf_idx):
-                v = self._eval_value(
+                values[leaf_idx] = self.eval.eval_values(
                     out["u8"][leaf_idx],
                     out["i16"][leaf_idx],
                     out["legal"][leaf_idx],
                 )
-                values[leaf_idx] = v.cpu().numpy().astype(np.float32)
             if len(act_idx):
-                _, p = self._eval_policy_and_logits(
+                picks[act_idx] = self.eval.sample_actions(
                     out["u8"][act_idx],
                     out["i16"][act_idx],
                     out["legal"][act_idx],
                 )
-                a = torch.multinomial(p, 1).squeeze(-1).cpu().numpy().astype(np.uint8)
-                picks[act_idx] = a
             out = self.r.step(picks, values)
             steps += 1
         return steps
@@ -260,6 +253,37 @@ class Rby5RdSearch:
         def add_joint(r, i, s):
             r.add_joint_selfplay(
                 env, int(bt[i]), int(pl[i]), c.types_a, c.types_b, c.depth, s
+            )
+
+        return self.search_joint(add_joint, root_obs, seed=seed, greedy=greedy)
+
+    def run_rby5_selfplay(
+        self,
+        env,
+        obs: dict[str, np.ndarray],
+        rows: np.ndarray | None = None,
+        *,
+        seed: int | None = None,
+        truth: bool = False,
+        greedy: bool = False,
+    ):
+        """Search `rows` (default all) of an `Rby5SelfPlay` step."""
+        if rows is None:
+            rows = np.arange(len(obs["battle"]), dtype=np.int64)
+        else:
+            rows = np.asarray(rows, np.int64)
+        root_obs = {
+            "u8": np.ascontiguousarray(obs["u8"][rows]),
+            "i16": np.ascontiguousarray(obs["i16"][rows]),
+            "legal": np.ascontiguousarray(obs["legal"][rows]),
+        }
+        bt = obs["battle"][rows].astype(np.int64)
+        pl = obs["player"][rows].astype(np.int64)
+        c = self.cfg
+
+        def add_joint(r, i, s):
+            r.add_joint_rby5_selfplay(
+                env, int(bt[i]), int(pl[i]), c.types_a, c.types_b, c.depth, s, truth
             )
 
         return self.search_joint(add_joint, root_obs, seed=seed, greedy=greedy)
@@ -339,13 +363,13 @@ class Rby5RdSearch:
                 )
             )
 
-        rounds = max(1, c.rounds)
-        per_round = max(1, c.budget // rounds)
+        rd_budgets = round_budgets(c.budget, c.rounds)
+        rounds = len(rd_budgets)
         steps = 0
         rng = np.random.default_rng(seed)
         step_lr = float(c.lr)
 
-        for rd in range(rounds):
+        for rd, per_round in enumerate(rd_budgets):
             cells = []
             samp_s1, samp_s2 = [], []
             for i, x in enumerate(roots):
@@ -381,25 +405,6 @@ class Rby5RdSearch:
                 if c.mode == "matrix":
                     np.add.at(x["total"], (a_idx, b_idx, ci_idx, cj_idx), v_arr)
                     np.add.at(x["count"], (a_idx, b_idx, ci_idx, cj_idx), 1)
-                    legal = x["g1"][:, None, :, None] & x["g2"][None, :, None, :]
-                    Q = cell_means(x["total"], x["count"], legal, c.shrink)
-                    w1 = np.full(x["A"], 1.0 / x["A"])
-                    w2 = np.full(x["B"], 1.0 / x["B"])
-                    p1_avg, p2_avg, p1_last, p2_last, q1_avg, _ = bayes_nash_rd(
-                        Q,
-                        w1,
-                        w2,
-                        x["g1"],
-                        x["g2"],
-                        init_logits1=x["init1"],
-                        init_logits2=x["init2"],
-                        iterations=c.rd_iters,
-                        lr=c.lr,
-                        lr_decay=c.lr_decay,
-                    )
-                    x["p1"] = p1_avg if c.use_avg else p1_last
-                    x["p2"] = p2_avg if c.use_avg else p2_last
-                    x["q1"] = q1_avg[0]
                 else:
                     # Sample-based (EXP3-IX bandit) replicator dynamics directly on logits.
                     # Rollouts were drawn from (s1, s2), so importance-weighting by
@@ -435,6 +440,16 @@ class Rby5RdSearch:
                     x["p1"] = _softmax_masked(x["l1"], x["g1"])
                     x["p2"] = _softmax_masked(x["l2"], x["g2"])
                     x["q1"] = q1_hat[0]
+
+            if c.mode == "matrix":
+                solve_rd_matrix_roots(
+                    roots,
+                    shrink=c.shrink,
+                    rd_iters=c.rd_iters,
+                    lr=c.lr,
+                    lr_decay=c.lr_decay,
+                    use_avg=c.use_avg,
+                )
 
             step_lr *= c.lr_decay
             tic = self._lap(tic, "update")
@@ -476,8 +491,26 @@ class Rby5RdSearchAgent:
         pass
 
     def act(self, env, obs, rows) -> np.ndarray:
-        a, _, _ = self.search.run_selfplay(env, obs, rows, greedy=self.greedy)
-        a_np = a.astype(np.int64)
+        rows = np.asarray(rows, np.int64)
+        a_np = np.zeros(len(rows), dtype=np.int64)
+        if "game" in obs:
+            live = np.flatnonzero(obs["game"][rows] == 0)
+            dead = np.flatnonzero(obs["game"][rows] != 0)
+        else:
+            live = np.arange(len(rows), dtype=np.int64)
+            dead = np.zeros(0, dtype=np.int64)
+        if len(live):
+            a, _, _ = self.search.run_selfplay(env, obs, rows[live], greedy=self.greedy)
+            a_np[live] = a.astype(np.int64)
+        if len(dead):
+            r5 = env.rby5_obs()
+            drows = rows[dead]
+            a_np[dead] = self.search.eval.sample_actions(
+                r5["u8"][drows],
+                r5["i16"][drows],
+                r5["legal"][drows],
+                greedy=self.greedy,
+            ).astype(np.int64)
         ch = np.where(
             a_np < 4, ((a_np + 1) << 2) | MOVE, ((a_np - 2) << 2) | SWITCH
         ).astype(np.uint8)
