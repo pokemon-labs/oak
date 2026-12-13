@@ -2,8 +2,8 @@
 // libpkmn's own driver writes it (cpp/extern/engine/src/pkg/protocol.ts,
 // which libpkmn's integration test checks against Showdown's output) with
 // Showdown's spellings where the two differ (data/mods/gen1: Mist is
-// -activate, not -block; no trailing empty field on -activate; no [of] on
-// Recoil, found by cpp/tests/showdown/check-showdown.cc). The text
+// -activate, not -block; no trailing empty field on -activate, found by
+// cpp/tests/showdown/check-showdown.cc). The text
 // parser (text-parser.h) is its inverse;
 // cpp/tests/showdown/check-text-parser.cc checks the round trip.
 //
@@ -58,7 +58,7 @@ enum Damage : uint8_t {
   DmgBurn,
   DmgConfusion,
   DmgLeechSeed,
-  DmgRecoilOf
+  DmgRecoil
 };
 enum Heal : uint8_t { HealNone, HealSilent, HealDrain };
 enum Status : uint8_t { StatusNone, StatusSilent, StatusFrom };
@@ -279,7 +279,6 @@ private:
       return;
     case ArgType::Damage: {
       std::string tail;
-      // Recoil's [of] (the other side's active) isn't in Showdown's text
       if (d[6] != DmgNone)
         tail = std::string("|[from] ") + DAMAGE[d[6]];
       return health_line("|-damage|" + ident(d[0]) + "|", d, 1, tail, out);

@@ -471,7 +471,7 @@ private:
   // Mechanics.clear_boosts, clear_volatiles (Haze)
   void clear_boosts(uint8_t s) {
     PKMN::ActivePokemon &a = side(s).active;
-    const PKMN::Stats &st = side(s).stored().stats;
+    const PKMN::Stats &st = unmodified(s);
     a.stats.atk = st.atk;
     a.stats.def = st.def;
     a.stats.spe = st.spe;
@@ -480,6 +480,7 @@ private:
   }
   void clear_volatiles(uint8_t s) {
     PKMN::Volatiles &v = side(s).active.volatiles;
+    side(s).active.disabled = D::Move::None;
     v.set_disable_move(0);
     v.set_confusion(false);
     v.set_mist(false);
@@ -506,7 +507,8 @@ private:
     if (move == bk::Move::Counter)
       return uint16_t(2 * battle.last_damage);
     if (move == bk::Move::Bide) {
-      const uint16_t x = uint16_t(att.active.volatiles.state() * 2);
+      const uint16_t x = uint16_t(std::min<uint32_t>(
+          uint32_t(att.active.volatiles.state()) * 2, UINT16_MAX));
       att.active.volatiles.set_state(0);
       return x;
     }
@@ -645,8 +647,11 @@ private:
       p.hp = hp_of(s, p, o.u16(3), o.u16(5));
       p.status = D::Status(o.u8(7));
     }
+    if (pos != 0 && uint8_t(sd.stored().status) == bk::TOX)
+      sd.stored().status = D::Status(bk::PSN);
     std::swap(sd.order[0], sd.order[pos]);
     battle.last_moves[s].index = 1;
+    battle.last_moves[s].set_counter(false);
     sd.last_used_move = bk::Move::None;
     od.last_used_move = bk::Move::None;
     via[s] = bk::Move::None;
@@ -665,8 +670,6 @@ private:
     d.set_disable(0);
     d.set_attacking(0);
     d.set_binding(0);
-    if (uint8_t(p.status) == bk::TOX)
-      p.status = D::Status(bk::PSN);
     od.active.volatiles.set_binding(false);
     dur(opp).set_binding(0);
   }
@@ -863,20 +866,13 @@ private:
     }
     if ((rage || deduct || v.thrashing() || charging) && !v.charging())
       sd.last_selected_move = m;
-    // Mirror Move selects the foe's last used move, even when it fails
-    // (None, or Mirror Move itself).
-    if (m == bk::Move::MirrorMove) {
-      if (const Obs *n = next();
-          n && n->type == ArgType::Fail && ident_player(n->u8(0)) == s) {
-        sd.last_selected_move = od.last_used_move;
-      }
-    }
     if (rage || deduct || v.thrashing() || charging) {
       const bk::Move last = sd.last_selected_move;
       const D::MoveData md = bk::data(last);
-      battle.last_moves[s].counterable =
-          last != bk::Move::Counter && md.bp > 0 &&
-          (md.type == D::Type::Normal || md.type == D::Type::Fighting);
+      battle.last_moves[s].set_counterable(
+          md.bp > 0 &&
+          (md.type == D::Type::Normal || md.type == D::Type::Fighting));
+      battle.last_moves[s].set_counter(last == bk::Move::Counter);
     }
     if (thrashing && !v.thrashing()) {
       v.set_thrashing(true);
@@ -1253,6 +1249,7 @@ private:
             slot = uint8_t(j + 1);
         }
       }
+      a.disabled = m;
       v.set_disable_move(slot);
       break;
     }
@@ -1304,6 +1301,7 @@ private:
       break;
     case bk::EndDisable:
     case bk::EndDisableSilent:
+      side(s).active.disabled = D::Move::None;
       v.set_disable_left(0);
       v.set_disable_move(0);
       d.set_disable(0);

@@ -63,8 +63,8 @@ struct MoveDetailsProxy {
 
   uint8_t get_index() const { return p->index; }
   void set_index(uint8_t val) { p->index = val; }
-  uint8_t get_counterable() const { return p->counterable; }
-  void set_counterable(uint8_t val) { p->counterable = val; }
+  uint8_t get_counterable() const { return p->counterable(); }
+  void set_counterable(uint8_t val) { p->set_counterable(val != 0); }
 };
 
 struct BoostsProxy {
@@ -85,11 +85,11 @@ struct BoostsProxy {
   void set_eva(int8_t v) { p->set_eva(v); }
 
   uint32_t get_raw() const {
-    uint32_t out;
-    std::memcpy(&out, p->bytes, 4);
+    uint32_t out = 0;
+    std::memcpy(&out, p->bytes, 3);
     return out;
   }
-  void set_raw(uint32_t v) { std::memcpy(p->bytes, &v, 4); }
+  void set_raw(uint32_t v) { std::memcpy(p->bytes, &v, 3); }
 };
 
 struct VolatilesProxy {

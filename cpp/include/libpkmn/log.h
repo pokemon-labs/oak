@@ -122,7 +122,7 @@ inline std::string damage_reason(uint8_t reason) {
   case 0x04:
     return "[from] Leech Seed";
   case 0x05:
-    return "[from] Recoil|[of]";
+    return "[from] Recoil";
   case 0x06:
     return "[from] Spikes";
   default:
@@ -492,10 +492,6 @@ template <View view = View::omniscient> struct Parser {
                              "|" + condition_string(hp, max_hp, status);
         if (reason != 0x00) {
           prefix += "|" + damage_reason(reason);
-          if (reason == 0x05) {
-            auto of = decode_ident(read_u8());
-            prefix += " " + ident_to_string(PKMN::view(battle), of);
-          }
         }
         push(prefix);
         break;

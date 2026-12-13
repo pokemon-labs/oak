@@ -231,7 +231,7 @@ PYBIND11_MODULE(core, m) {
       .def_property("acc", &BoostsProxy::get_acc, &BoostsProxy::set_acc)
       .def_property("eva", &BoostsProxy::get_eva, &BoostsProxy::set_eva)
       .def_property("raw", &BoostsProxy::get_raw, &BoostsProxy::set_raw,
-                    "Raw uint32 of the 4 packed boost bytes.")
+                    "Raw uint32 of the 3 packed boost bytes.")
       .def("__repr__", [](const BoostsProxy &b) {
         return "<Boosts atk=" + std::to_string(b.get_atk()) +
                " def=" + std::to_string(b.get_def()) +

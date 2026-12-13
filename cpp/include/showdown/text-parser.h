@@ -478,8 +478,6 @@ private:
         return b(DmgNone);
       const uint8_t r = index(DAMAGE, f, 1);
       b(r);
-      if (r == DmgRecoilOf)
-        b(l.has("[of]") ? ident(l.get("[of]")) : active_[1 - ident_player(x)]);
       return;
     }
     if (tag == "-heal") {

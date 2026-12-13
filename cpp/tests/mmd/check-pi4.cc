@@ -105,8 +105,8 @@ int main(int argc, char **argv) {
             if (ok && (pk.battle.sides[s].last_selected_move !=
                            other.battle.sides[s].last_selected_move ||
                        pk.unshown[s] != other.unshown[s] ||
-                       pk.battle.last_moves[s].counterable !=
-                           other.battle.last_moves[s].counterable)) {
+                       pk.battle.last_moves[s].counterable() !=
+                           other.battle.last_moves[s].counterable())) {
               ok = false;
               reason = "side " + std::to_string(s) + "'s tracked fields";
             }

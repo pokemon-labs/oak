@@ -45,6 +45,7 @@ constexpr auto stats = 0;
 constexpr auto species = 10;
 constexpr auto types = 11;
 constexpr auto boosts = 12;
+constexpr auto disabled = 15;
 constexpr auto volatiles = 16;
 constexpr auto moves = 24;
 } // namespace ActivePokemon

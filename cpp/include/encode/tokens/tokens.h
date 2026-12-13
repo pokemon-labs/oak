@@ -193,7 +193,7 @@ inline void tokenize(std::span<const uint8_t> bytes, uint8_t viewer,
     const ArgType type = ArgType(bytes[i]);
     if (type == ArgType::None)
       break;
-    const uint8_t *d = &bytes[i + 1];
+    const uint8_t *d = bytes.data() + i + 1;
     const size_t size = message_size(type, d);
     out.push_back(detail::tokenize_one(type, d, size, viewer));
     i += 1 + size;

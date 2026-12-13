@@ -121,7 +121,8 @@ inline void encode_last(const Showdown::Bookkeeping &bk, uint8_t viewer,
   *out++ = int16_t(std::min<uint16_t>(b.last_damage, INT16_MAX));
   for (const uint8_t s : {viewer, uint8_t(1 - viewer)}) {
     const PKMN::Side &side = b.sides[s];
-    const bool counterable = b.last_moves[s].counterable != 0;
+    const bool counterable =
+        b.last_moves[s].counterable() && !b.last_moves[s].counter();
     *out++ = int16_t(side.last_selected_move);
     *out++ = int16_t(side.last_used_move);
     *out++ = counterable;

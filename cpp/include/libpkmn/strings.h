@@ -345,7 +345,8 @@ battle_data_to_string(const pkmn_gen1_battle &battle,
        << (int)side.last_used_move << ' ';
     ss << "selected: " << PKMN::move_string(side.last_selected_move) << '/'
        << (int)side.last_selected_move << ' ';
-    ss << (move_details.counterable ? "[Counterable - " : "[Not Counterable - ")
+    ss << (move_details.counterable() ? "[Counterable - "
+                                      : "[Not Counterable - ")
        << int(move_details.index) << "] ";
     ss << '(';
     for (auto o = 0; o < 6; ++o) {

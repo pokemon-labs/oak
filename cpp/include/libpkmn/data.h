@@ -190,7 +190,7 @@ inline consteval bool i4_conversion_is_valid() {
 static_assert(i4_conversion_is_valid());
 
 struct alignas(1) Boosts {
-  uint8_t bytes[4];
+  uint8_t bytes[3];
 
   constexpr auto operator<=>(const Boosts &) const = default;
 
@@ -238,6 +238,7 @@ struct alignas(1) ActivePokemon {
   Data::Species species;
   uint8_t types;
   Boosts boosts;
+  Data::Move disabled;
   Volatiles volatiles;
   std::array<MoveSlot, 4> moves;
 
@@ -279,7 +280,23 @@ struct alignas(1) Side {
 
 struct alignas(1) MoveDetails {
   uint8_t index;
-  uint8_t counterable;
+  uint8_t flags;
+
+  constexpr bool counterable() const noexcept { return (flags & 0x01) != 0; }
+  constexpr bool counter() const noexcept { return (flags & 0x02) != 0; }
+  constexpr bool overwritten() const noexcept { return (flags & 0x04) != 0; }
+
+  constexpr void set_counterable(bool v) noexcept {
+    flags = v ? uint8_t(flags | 0x01) : uint8_t(flags & ~0x01);
+  }
+  constexpr void set_counter(bool v) noexcept {
+    flags = v ? uint8_t(flags | 0x02) : uint8_t(flags & ~0x02);
+  }
+  constexpr void set_overwritten(bool v) noexcept {
+    flags = v ? uint8_t(flags | 0x04) : uint8_t(flags & ~0x04);
+  }
+
+  constexpr auto operator<=>(const MoveDetails &) const = default;
 };
 
 struct alignas(1) Battle {
@@ -385,7 +402,7 @@ static_assert(sizeof(Pokemon) == Layout::Sizes::Pokemon);
 static_assert(sizeof(Volatiles) == 8);
 static_assert(sizeof(Stats) == 10);
 static_assert(sizeof(MoveSlot) == 2);
-static_assert(sizeof(Boosts) == 4);
+static_assert(sizeof(Boosts) == 3);
 static_assert(sizeof(ActivePokemon) == Layout::Sizes::ActivePokemon);
 static_assert(sizeof(Durations) == Layout::Sizes::Durations);
 static_assert(sizeof(Overrides) == sizeof(pkmn_gen1_calc_overrides));

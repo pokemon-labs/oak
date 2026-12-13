@@ -446,7 +446,7 @@ py::dict encode_rby5_probe(const py::list &our_mons, const py::list &foe_mons,
     if (cfg.contains("last_used"))
       sd.last_used_move = D::Move(get_int(cfg, "last_used", 0));
     if (get_bool(cfg, "counterable", false))
-      bk.battle.last_moves[s].counterable = 1;
+      bk.battle.last_moves[s].set_counterable(true);
     bk.unshown[s] = get_bool(cfg, "unshown", false);
     if (!alive || sd.order[0] == 0)
       return;

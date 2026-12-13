@@ -545,9 +545,11 @@ inline void encode(const Showdown::Bookkeeping &bk,
   u8[U8_FIELD + 2] = uint8_t(bk_foe.last_selected_move);
   u8[U8_FIELD + 3] = uint8_t(bk_foe.last_used_move);
 
-  const bool our_counterable = battle.last_moves[viewer].counterable != 0;
+  const bool our_counterable = battle.last_moves[viewer].counterable() &&
+                               !battle.last_moves[viewer].counter();
   const bool our_unshown = bk.unshown[viewer] && our_counterable;
-  const bool foe_counterable = battle.last_moves[foe].counterable != 0;
+  const bool foe_counterable =
+      battle.last_moves[foe].counterable() && !battle.last_moves[foe].counter();
   const bool foe_unshown = bk.unshown[foe] && foe_counterable;
   const bool maybe_locked = is_move_req && req.active.maybe_locked;
 

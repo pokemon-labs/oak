@@ -368,8 +368,8 @@ inline bool compare_battles(const PKMN::Battle &client_battle,
                       durations_key.get(i), reason)) {
       return false;
     }
-    COMPARE_FIELD(key, client_battle, truth_battle, last_moves[i].counterable,
-                  "");
+    COMPARE_PROPERTY(key, client_battle, truth_battle,
+                     last_moves[i].counterable, "");
     // last_move.index
     const bool should_compare_index =
         !static_cast<bool>(key.last_moves[i].index) &&

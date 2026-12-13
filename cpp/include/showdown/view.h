@@ -74,7 +74,7 @@ struct View {
       const ArgType type = ArgType(bytes[pos]);
       if (type == ArgType::None)
         break;
-      uint8_t *d = &bytes[pos + 1];
+      uint8_t *d = bytes.data() + pos + 1;
       const size_t n = message_size(type, d);
       rewrite(type, d);
       pos += 1 + n;
@@ -203,7 +203,7 @@ struct PublicView {
       const ArgType type = ArgType(bytes[pos]);
       if (type == ArgType::None)
         break;
-      uint8_t *d = &bytes[pos + 1];
+      uint8_t *d = bytes.data() + pos + 1;
       const size_t n = message_size(type, d);
       rewrite(type, d);
       pos += 1 + n;

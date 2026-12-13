@@ -187,8 +187,8 @@ std::string battle_string(const PKMN::Battle &b, const PKMN::Durations &d) {
   }
   out << "  turn " << b.turn << ", last damage " << b.last_damage
       << ", last moves " << int(b.last_moves[0].index) << '/'
-      << int(b.last_moves[0].counterable) << ' ' << int(b.last_moves[1].index)
-      << '/' << int(b.last_moves[1].counterable) << '\n';
+      << int(b.last_moves[0].counterable()) << ' ' << int(b.last_moves[1].index)
+      << '/' << int(b.last_moves[1].counterable()) << '\n';
   return out.str();
 }
 
@@ -336,7 +336,7 @@ int main(int argc, char **argv) {
           views_n++;
           flagged += flag;
           flagged_same += flag && truth == tracked;
-          flagged_live += flag && PKMN::view(b).last_moves[f].counterable;
+          flagged_live += flag && PKMN::view(b).last_moves[f].counterable();
           if (truth != tracked) {
             sel_diff++;
             if (!flag) {

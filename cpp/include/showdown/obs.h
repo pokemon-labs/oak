@@ -74,7 +74,6 @@ inline constexpr size_t ARG_TYPES = 0x2B;
 namespace reason {
 inline constexpr uint8_t MOVE_FROM = 0x01; // Move: [from] a move (0x02 too)
 inline constexpr uint8_t CANT_DISABLE = 0x05;
-inline constexpr uint8_t DAMAGE_RECOIL = 0x05;    // [of]
 inline constexpr uint8_t HEAL_DRAIN = 0x02;       // [of]
 inline constexpr uint8_t STATUS_FROM = 0x02;      // [from] a move
 inline constexpr uint8_t START_TYPECHANGE = 0x09; // types, [of]
@@ -132,7 +131,7 @@ constexpr size_t message_size(ArgType type, const uint8_t *d) {
   case ArgType::Cant:
     return 2 + (d[1] == reason::CANT_DISABLE);
   case ArgType::Damage:
-    return 7 + (d[6] == reason::DAMAGE_RECOIL);
+    return 7;
   case ArgType::Heal:
     return 7 + (d[6] == reason::HEAL_DRAIN);
   case ArgType::Status:
