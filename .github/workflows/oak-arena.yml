@@ -48,13 +48,16 @@ jobs:
       - name: Submodules
         run: git submodule update --init --depth 1
       - uses: mlugg/setup-zig@v2.2.1
+        if: ${{ (github.event.inputs.games || '2') != '0' || github.event.inputs.version != '' }}
         with:
           version: 0.18.0-dev.1708+99ab0934a
       - uses: astral-sh/setup-uv@v6
       - name: libomp, zstd
+        if: ${{ (github.event.inputs.games || '2') != '0' || github.event.inputs.version != '' }}
         run: brew install libomp zstd && echo "OMP_DIR=$(brew --prefix libomp)" >> "$GITHUB_ENV"
 
       - name: libpkmn (client, ReleaseFast)
+        if: ${{ (github.event.inputs.games || '2') != '0' || github.event.inputs.version != '' }}
         working-directory: cpp/extern/engine
         run: |
           zig build -Dshowdown -Dpic -Doption=ebc=false -Doption=miss=false -Doption=advance=false \
@@ -72,13 +75,20 @@ jobs:
           dist/python/bin/python3 -c "import numpy, sys; print(sys.version, numpy.__version__)"
 
       - name: Extensions (env, rby5net)
+        env:
+          GAMES: ${{ github.event.inputs.games || '2' }}
+          VERSION: ${{ github.event.inputs.version }}
         run: |
           mkdir -p src/oak/_native/Release
           cmake -S cpp -B cpp/build/Release -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$PWD/src/oak/_native/Release" \
             -DPython_EXECUTABLE="$PWD/dist/python/bin/python3" \
-            -DOpenMP_ROOT="$OMP_DIR"
-          cmake --build cpp/build/Release --target env rby5net -j 3
+            ${OMP_DIR:+-DOpenMP_ROOT="$OMP_DIR"}
+          if [ "$GAMES" != "0" ] || [ -n "$VERSION" ]; then
+            cmake --build cpp/build/Release --target env rby5net -j 3
+          else
+            cmake --build cpp/build/Release --target rby5net -j 3
+          fi
           ls -la src/oak/_native/Release/
 
       - name: Offline Metal shader compile (-Werror)
@@ -128,6 +138,7 @@ jobs:
           exit $rc
 
       - name: Bundle
+        if: ${{ (github.event.inputs.games || '2') != '0' || github.event.inputs.version != '' }}
         run: src/oak/arena/bundle.sh dist src/oak/arena/oak1500.txt
 
       - name: Play sandboxed test games

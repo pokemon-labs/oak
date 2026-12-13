@@ -45,7 +45,6 @@ constant constexpr uint MOVES_N = 167;
 constant constexpr uint STATUS_N = 15;
 constant constexpr uint TYPES_N = 16;
 constant constexpr uint MOVESET_IN = 69;
-constant constexpr uint MOVESET_OUT = 64;
 
 // Padded P2 MLP input widths (multiples of 16 for aligned float4/half4 GEMM)
 constant constexpr uint FIELD_IN_PAD = 288;   // 273 padded to 288
