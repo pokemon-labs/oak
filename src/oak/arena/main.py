@@ -1,6 +1,8 @@
 """pkmn.ai stdio arena bot for rby5 (torch-free C++/Metal runtime).
 
-    python -m oak.arena.main --net net.bin --pool oak1500.txt [--gpu fp16_fast]
+    python -m oak.arena.main --net net.bin --pool oak1500.txt [--gpu mps] \
+        [--algo mmd_team|mmd_pair|rd_mat|rd_samp|vanilla] \
+        [--budget 8177] [--budget-tiers 2044,4088,8177,16355] [--target-sec 8.0]
 
 Protocol (pkmn/ai arena/arbiter.ts):
   - Prints `/ready` once loaded.
@@ -31,11 +33,9 @@ from oak.nn.rby5_native import (
     check_gpu,
     load as load_net,
 )
-from oak.search.mmd.solver import SearchConfig
-from oak.search.rby5_native import Rby5NativeSearch
+from oak.search.rby5_native import ALGOS, NativeSearchConfig, Rby5NativeSearch
 
 SETTLE = 0.5
-MIN_LEFT = 10.0
 INFO_CHARS = 2048
 INFO_POLICY = 8
 
@@ -68,6 +68,83 @@ def info_line(
     return s if len(s) <= INFO_CHARS else None
 
 
+class BudgetController:
+    """Adaptive per-decision budget selector across rollout tiers (e.g. 2x..16x).
+
+    Measures live throughput (`rows_per_sec`) and `infs_per_rollout` via EMA,
+    then picks the highest budget tier whose predicted wall time fits within
+    both `--target-sec` and a safe fraction of the remaining turn clock.
+    """
+
+    def __init__(
+        self,
+        default_budget: int,
+        tiers: list[int],
+        *,
+        depth: int,
+        target_sec: float = 8.0,
+        min_left: float = 10.0,
+        clock_frac: float = 0.25,
+    ):
+        self.default_budget = max(1, int(default_budget))
+        self.tiers = sorted({max(1, int(t)) for t in tiers})
+        self.target_sec = float(target_sec)
+        self.min_left = float(min_left)
+        self.clock_frac = float(clock_frac)
+        self.rows_per_sec: float | None = None
+        self.infs_per_rollout: float = max(2.0, 1.8 * depth)
+        self.last_search: float = 0.0
+
+    def choose(self, left: float | None) -> int | None:
+        """Returns rollout budget for this decision, or None to skip search."""
+        if not self.tiers:
+            if left is not None and left < max(self.min_left, 3.0 * self.last_search):
+                return None
+            return self.default_budget
+
+        if left is not None and left < self.min_left:
+            return None
+
+        # Before first measurement, start at default_budget (clamped to tiers)
+        if self.rows_per_sec is None:
+            start = min(self.tiers, key=lambda t: abs(t - self.default_budget))
+            return start
+
+        cap = self.target_sec if self.target_sec > 0 else float("inf")
+        if left is not None:
+            cap = min(cap, max(0.0, (left - self.min_left) * self.clock_frac))
+        if cap <= 0.0:
+            return None
+
+        chosen = None
+        for t in self.tiers:
+            est_s = (t * self.infs_per_rollout) / max(self.rows_per_sec, 1.0)
+            if est_s <= cap:
+                chosen = t
+        if chosen is None and (left is None or left >= self.min_left + 5.0):
+            # If clock is comfortable, still allow the smallest tier
+            est_min = (self.tiers[0] * self.infs_per_rollout) / max(
+                self.rows_per_sec, 1.0
+            )
+            if left is None or est_min <= max(0.0, (left - self.min_left) * 0.5):
+                chosen = self.tiers[0]
+        return chosen
+
+    def observe(self, rollouts: int, evals: int, wall_s: float) -> None:
+        self.last_search = wall_s
+        if wall_s <= 1e-4 or evals <= 0 or rollouts <= 0:
+            return
+        rps = evals / wall_s
+        ipr = evals / rollouts
+        alpha = 0.35
+        if self.rows_per_sec is None:
+            self.rows_per_sec = rps
+            self.infs_per_rollout = ipr
+        else:
+            self.rows_per_sec = (1.0 - alpha) * self.rows_per_sec + alpha * rps
+            self.infs_per_rollout = (1.0 - alpha) * self.infs_per_rollout + alpha * ipr
+
+
 class Lines:
     def __init__(self, fd: int = 0):
         self.fd, self.buf, self.eof = fd, b"", False
@@ -94,9 +171,15 @@ class Lines:
 
 
 class Bot:
-    def __init__(self, evaluator: Rby5NativeEvaluator, search: Rby5NativeSearch | None):
+    def __init__(
+        self,
+        evaluator: Rby5NativeEvaluator,
+        search: Rby5NativeSearch | None,
+        budget_ctrl: BudgetController | None,
+    ):
         self.eval = evaluator
         self.search = search
+        self.budget_ctrl = budget_ctrl
         self.client = oak_env.Client()
         self.buffer: list[str] = []
         self.request: str | None = None
@@ -229,19 +312,33 @@ class Bot:
         nodes, nps = None, None
         left = self.left
 
-        if self.search is not None and (
-            left is None or left >= max(MIN_LEFT, 3.0 * self.last_search)
-        ):
+        budget = (
+            self.budget_ctrl.choose(left)
+            if (self.search is not None and self.budget_ctrl is not None)
+            else None
+        )
+        if self.search is not None and budget is not None:
             tic = time.monotonic()
             net0 = dict(self.eval.net.timing)
             try:
-                sp, spol, _sq, sv = self.search.search_client(c)
-                pick, pol, v_val, how = sp, spol, sv, "search"
+                sp, spol, _sq, sv = self.search.search_client(c, budget=budget)
+                pick, pol, v_val, how = (
+                    sp,
+                    spol,
+                    sv,
+                    f"{self.search.cfg.algo}:b{budget}",
+                )
                 nodes = self.search.last_rollouts
             except Exception as e:  # noqa: BLE001
                 log("search failed, playing net pick:", repr(e))
                 traceback.print_exc(file=sys.stderr)
             self.last_search = time.monotonic() - tic
+            if how != "net" and self.budget_ctrl is not None:
+                self.budget_ctrl.observe(
+                    self.search.last_rollouts,
+                    self.search.last_evals,
+                    self.last_search,
+                )
             net1 = dict(self.eval.net.timing)
             split = " ".join(f"{k} {v:.2f}" for k, v in self.search.last_timing.items())
             net_s = (
@@ -260,11 +357,16 @@ class Bot:
                 + (net1["value_rows"] - net0["value_rows"])
                 + (net1["sample_rows"] - net0["sample_rows"])
             )
+            rps = (
+                f" ema={self.budget_ctrl.rows_per_sec:.0f}r/s"
+                if (self.budget_ctrl and self.budget_ctrl.rows_per_sec)
+                else ""
+            )
             log(
                 f"search split: {split}; net {net_s:.2f} s (gpu {gpu_s:.2f}) "
-                f"over {calls} calls, {rows} rows"
+                f"over {calls} calls, {rows} rows{rps}"
             )
-            if how == "search" and nodes is not None and self.last_search > 0:
+            if how != "net" and nodes is not None and self.last_search > 0:
                 nps = nodes / self.last_search
 
         self.decisions += 1
@@ -309,6 +411,12 @@ class Bot:
         send(cmd)
 
 
+def parse_tiers(s: str) -> list[int]:
+    if not s or not s.strip():
+        return []
+    return [int(x.strip()) for x in s.split(",") if x.strip()]
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="pkmn.ai rby5 stdio arena bot")
     p.add_argument("--net", required=True, help="Path to RBY5NET1 .bin file")
@@ -316,25 +424,69 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--gpu",
         nargs="?",
-        const="fp16_fast",
+        const="mps",
         default="off",
-        help="Metal GPU mode: off|fp32|fp16|fp16_fast (flag alone -> fp16_fast)",
+        help="Metal GPU mode: off|fp32|fp16|fp16_fast|mps (flag alone -> mps)",
     )
     p.add_argument("--no-search", action="store_true")
     p.add_argument(
         "--threads", type=int, default=int(os.environ.get("OMP_NUM_THREADS", "4"))
     )
     p.add_argument("--shards", type=int, default=16)
-    p.add_argument("--budget", type=int, default=512)
+    p.add_argument("--act-rows", type=int, default=2048)
+
+    # Search algorithm & shared settings
+    p.add_argument("--algo", default="mmd_team", choices=ALGOS)
+    p.add_argument("--budget", type=int, default=8177)
     p.add_argument("--rounds", type=int, default=4)
     p.add_argument("--depth", type=int, default=4)
     p.add_argument("--types-a", type=int, default=3)
     p.add_argument("--types-b", type=int, default=3)
-    p.add_argument("--act-rows", type=int, default=2048)
+    p.add_argument("--floor", type=float, default=0.25)
+    p.add_argument("--shrink", type=float, default=1.0)
+    p.add_argument("--greedy", action="store_true")
+
+    # Adaptive budget awareness (e.g. --budget-tiers 2044,4088,8177,16355 --target-sec 8.0)
+    p.add_argument(
+        "--budget-tiers",
+        default="",
+        help="Comma-separated rollout budget tiers for adaptive scaling (empty=fixed --budget)",
+    )
+    p.add_argument(
+        "--target-sec",
+        type=float,
+        default=8.0,
+        help="Target seconds per search move when --budget-tiers is set (0=clock-only)",
+    )
+    p.add_argument("--min-left", type=float, default=10.0)
+    p.add_argument("--clock-frac", type=float, default=0.25)
+
+    # Vanilla / MMD params
+    p.add_argument("--worlds", type=int, default=0)
+    p.add_argument("--reps", type=int, default=2)
+    p.add_argument("--alpha", type=float, default=0.002)
+    p.add_argument("--beta", type=float, default=0.02)
+    p.add_argument("--foe-beta", type=float, default=-1.0)
+    p.add_argument(
+        "--magnet", default="attack_switch", choices=("attack_switch", "uniform")
+    )
+    p.add_argument("--eta", type=float, default=0.0)
+    p.add_argument("--no-extra", action="store_true")
+    p.add_argument("--mmd-iters", type=int, default=2000)
+    p.add_argument("--mmd-tol", type=float, default=1e-5)
+
+    # RD params
+    p.add_argument("--rd-iters", type=int, default=500)
+    p.add_argument("--rd-lr", type=float, default=1.0)
+    p.add_argument("--rd-lr-decay", type=float, default=1.0)
+    p.add_argument("--ix-gamma", type=float, default=0.05)
+    p.add_argument("--rd-init-uniform", action="store_true")
+    p.add_argument("--rd-last", action="store_true")
+
     args = p.parse_args(argv)
 
     t0 = time.monotonic()
-    net, err = load_net(args.net, gpu="off", threads=args.threads)
+    net, _ = load_net(args.net, gpu="off", threads=args.threads)
     if args.gpu not in ("off", "cpu", "0"):
         ok, info = check_gpu(net, mode=args.gpu)
         if ok:
@@ -349,24 +501,57 @@ def main(argv: list[str] | None = None) -> int:
 
     evaluator = Rby5NativeEvaluator(net, act_rows=args.act_rows)
     search = None
+    budget_ctrl = None
     if not args.no_search:
-        cfg = SearchConfig(
-            joint=True,
-            joint_mode="per_type",
-            types_a=args.types_a,
-            types_b=args.types_b,
-            joint_budget=args.budget,
+        cfg = NativeSearchConfig(
+            algo=args.algo,
+            budget=args.budget,
             rounds=args.rounds,
             depth=args.depth,
+            types_a=args.types_a,
+            types_b=args.types_b,
+            floor=args.floor,
+            shrink=args.shrink,
+            worlds=args.worlds,
+            reps=args.reps,
+            alpha=args.alpha,
+            beta=args.beta,
+            foe_beta=args.foe_beta,
+            magnet=args.magnet,
+            eta=args.eta,
+            extra=not args.no_extra,
+            mmd_iters=args.mmd_iters,
+            mmd_tol=args.mmd_tol,
+            rd_iters=args.rd_iters,
+            rd_lr=args.rd_lr,
+            rd_lr_decay=args.rd_lr_decay,
+            ix_gamma=args.ix_gamma,
+            init_from_net=not args.rd_init_uniform,
+            use_avg=not args.rd_last,
+            greedy=args.greedy,
             act_rows=args.act_rows,
         )
         search = Rby5NativeSearch(
             evaluator, [args.pool], cfg, shards=args.shards, threads=args.threads
         )
+        tiers = parse_tiers(args.budget_tiers)
+        budget_ctrl = BudgetController(
+            args.budget,
+            tiers,
+            depth=args.depth,
+            target_sec=args.target_sec,
+            min_left=args.min_left,
+            clock_frac=args.clock_frac,
+        )
+        log(
+            f"search: algo={cfg.algo} d={cfg.depth} r={cfg.rounds} b={cfg.budget} "
+            f"types={cfg.types_a}x{cfg.types_b} tiers={tiers or 'fixed'} target_s={args.target_sec}"
+        )
+
     log(f"loaded in {time.monotonic() - t0:.2f} s; cfg={net.config}")
     send("/ready")
 
-    bot = Bot(evaluator, search)
+    bot = Bot(evaluator, search, budget_ctrl)
     lines = Lines()
     try:
         while True:

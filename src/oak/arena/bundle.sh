@@ -40,12 +40,13 @@ if [ "$(uname)" = Darwin ]; then
   done
 fi
 
-cat > "$dist/run" <<'EOF'
+run_args="${RUN_ARGS:---algo rd_mat --depth 4 --rounds 4 --budget 8177 --budget-tiers 2044,4088,8177,16355 --target-sec 8.0}"
+cat > "$dist/run" <<EOF
 #!/bin/bash
-# pkmn.ai entry point: torch-free Oak rby5 Metal MMD bot (oak.arena.main).
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export OAK_MINIMAL=1 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH="$DIR/app"
-exec "$DIR/python/bin/python3" -s -u -m oak.arena.main --net "$DIR/net.bin" --pool "$DIR/oak1500.txt" --gpu mps "$@"
+# pkmn.ai entry point: torch-free Oak rby5 Metal bot (oak.arena.main).
+DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+export OAK_MINIMAL=1 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH="\$DIR/app"
+exec "\$DIR/python/bin/python3" -s -u -m oak.arena.main --net "\$DIR/net.bin" --pool "\$DIR/oak1500.txt" --gpu mps $run_args "\$@"
 EOF
 chmod +x "$dist/run"
 

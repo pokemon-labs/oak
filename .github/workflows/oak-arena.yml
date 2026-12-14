@@ -29,6 +29,9 @@ on:
       version:
         description: "Publish release as this version (^[A-Za-z0-9][A-Za-z0-9._-]{0,11}$); empty: build & bench only"
         default: ""
+      run_args:
+        description: "Extra oak.arena.main CLI flags baked into dist/run (empty = default rd_mat 2x-16x adaptive)"
+        default: ""
 
 permissions:
   contents: write
@@ -139,6 +142,8 @@ jobs:
 
       - name: Bundle
         if: ${{ (github.event.inputs.games || '2') != '0' || github.event.inputs.version != '' }}
+        env:
+          RUN_ARGS: ${{ github.event.inputs.run_args }}
         run: src/oak/arena/bundle.sh dist src/oak/arena/oak1500.txt
 
       - name: Play sandboxed test games
@@ -156,7 +161,7 @@ jobs:
           exec env -i HOME="$scratch" TMPDIR="$scratch" XDG_CACHE_HOME="$scratch" PATH=/opt/homebrew/bin:/usr/bin:/bin \
             LANG=C.UTF-8 PYTHONHASHSEED=0 OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 ARENA_MEMORY_LIMIT_MB=14336 \
             /usr/bin/sandbox-exec -f "$RUNNER_TEMP/sandbox.sb" -D AGENT_RO_DIR="$PWD/dist" -D AGENT_SCRATCH_DIR="$scratch" \
-            "$PWD/dist/run"
+            "$PWD/dist/run" --budget 512 --budget-tiers 256,512 --target-sec 2.5
           EOF
           chmod +x "$RUNNER_TEMP/agent.sh"
           cd "$RUNNER_TEMP"
