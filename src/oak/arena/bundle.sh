@@ -45,7 +45,7 @@ cat > "$dist/run" <<'EOF'
 # pkmn.ai entry point: torch-free Oak rby5 Metal MMD bot (oak.arena.main).
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export OAK_MINIMAL=1 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH="$DIR/app"
-exec "$DIR/python/bin/python3" -s -u -m oak.arena.main --net "$DIR/net.bin" --pool "$DIR/oak1500.txt" --gpu fp16_fast "$@"
+exec "$DIR/python/bin/python3" -s -u -m oak.arena.main --net "$DIR/net.bin" --pool "$DIR/oak1500.txt" --gpu mps "$@"
 EOF
 chmod +x "$dist/run"
 

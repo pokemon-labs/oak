@@ -231,7 +231,7 @@ struct MetalBackend {
       [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
       return;
     }
-    if (use_mps && M > 16) {
+    if (use_mps && M > 128) {
       [enc endEncoding];
       MPSMatrixDescriptor *descA = [MPSMatrixDescriptor
           matrixDescriptorWithRows:M

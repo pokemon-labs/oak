@@ -89,9 +89,9 @@ class Rby5NativeSearch:
         t0 = time.perf_counter()
 
         obs = client.rby5_obs()
-        u8 = obs["u8"][None]
-        i16 = obs["i16"][None]
-        legal = obs["legal"][None].astype(bool)
+        u8 = obs["u8"]
+        i16 = obs["i16"]
+        legal = obs["legal"].astype(bool)
 
         if not c.joint:
             return self._search_vanilla(client, u8, i16, legal, seed, t0)

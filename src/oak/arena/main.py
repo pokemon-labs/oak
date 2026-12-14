@@ -123,9 +123,9 @@ class Bot:
         self.buffer.clear()
         if not self.broken:
             try:
-                self.client.update(chunk)
+                self.client.feed(chunk)
             except Exception as e:  # noqa: BLE001
-                self.fail("update", e)
+                self.fail("feed", e)
 
     def feed(self, line: str) -> bool:
         if self.chosen_action is not None:
@@ -190,7 +190,7 @@ class Bot:
                     return
                 if self.client.n == 1:
                     obs = self.client.rby5_obs()
-                    leg = np.flatnonzero(obs["legal"])
+                    leg = np.flatnonzero(obs["legal"][0])
                     if len(leg):
                         a = int(leg[0])
                         cmd = bare(self.client.choice_action(a))
@@ -217,9 +217,9 @@ class Bot:
     def decide(self) -> None:
         c = self.client
         obs = c.rby5_obs()
-        u8 = obs["u8"][None]
-        i16 = obs["i16"][None]
-        legal = obs["legal"][None].astype(bool)
+        u8 = obs["u8"]
+        i16 = obs["i16"]
+        legal = obs["legal"].astype(bool)
 
         _, p_net, v_net = self.eval.eval_policy_value(u8, i16, legal)
         pol = p_net[0]
