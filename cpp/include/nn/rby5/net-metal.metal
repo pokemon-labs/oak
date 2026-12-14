@@ -621,69 +621,21 @@ kernel void gemm_f16_opt(device const half* x [[buffer(0)]],
   }
 }
 
-// Pure FP16-accumulating GEMM (simdgroup_half8x8 accum + direct simdgroup_store
-// when no epilogue fusion is needed and tile is in-bounds).
-kernel void gemm_f16_hacc(device const half* x [[buffer(0)]],
-                          device const half* W [[buffer(1)]],
-                          device const float* bias [[buffer(2)]],
-                          device half* y [[buffer(3)]],
-                          constant GemmArgs& a [[buffer(4)]],
-                          uint2 tg [[threadgroup_position_in_grid]],
-                          uint tid [[thread_index_in_threadgroup]],
-                          uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup half smem[(BM + BN) * LDS_F16]; // 10240 bytes (also >= BM*BN*2 = 8192)
-  threadgroup half* As = smem;
-  threadgroup half* Bs = smem + BM * LDS_F16;
-  const uint m0 = tg.y * BM, n0 = tg.x * BN;
-  const uint sm = sg >> 1, sn = sg & 1u;
+// Tiny in-place bias + optional SiLU epilogue for MPSMatrixMultiplication
+struct BiasSiluArgs {
+  uint M, N, has_bias, silu;
+};
 
-  simdgroup_half8x8 acc[4][4];
-  for (uint i = 0; i < 4; i++)
-    for (uint j = 0; j < 4; j++)
-      acc[i][j] = make_filled_simdgroup_matrix<half, 8>(0.0h);
-
-  for (uint k0 = 0; k0 < a.K; k0 += BK) {
-    for (uint e = tid; e < BM * BK / 4; e += SG * 32) {
-      const uint r = e / (BK / 4), c = (e % (BK / 4)) * 4, k = k0 + c;
-      half4 va = half4(0.0h), vb = half4(0.0h);
-      const uint m = m0 + r, n = n0 + r;
-      if (m < a.M && k < a.K) va = *(device const half4*)(x + m * a.K + k);
-      if (n < a.N && k < a.K) vb = *(device const half4*)(W + n * a.K + k);
-      *(threadgroup half4*)(As + r * LDS_F16 + c) = va;
-      *(threadgroup half4*)(Bs + r * LDS_F16 + c) = vb;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint kk = 0; kk < BK; kk += 8) {
-      simdgroup_half8x8 af[4], bf[4];
-      for (uint i = 0; i < 4; i++) simdgroup_load(af[i], As + (sm * 32 + i * 8) * LDS_F16 + kk, LDS_F16);
-      for (uint j = 0; j < 4; j++) simdgroup_load(bf[j], Bs + (sn * 32 + j * 8) * LDS_F16 + kk, LDS_F16, ulong2(0, 0), true);
-      for (uint i = 0; i < 4; i++)
-        for (uint j = 0; j < 4; j++)
-          simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-  if (!a.has_bias && !a.silu && !a.accumulate && (m0 + BM <= a.M) && (n0 + BN <= a.N)) {
-    for (uint i = 0; i < 4; i++)
-      for (uint j = 0; j < 4; j++)
-        simdgroup_store(acc[i][j], y + (m0 + sm * 32 + i * 8) * a.N + (n0 + sn * 32 + j * 8), a.N);
-    return;
-  }
-  threadgroup half* Cs = smem;
-  for (uint i = 0; i < 4; i++)
-    for (uint j = 0; j < 4; j++)
-      simdgroup_store(acc[i][j], Cs + (sm * 32 + i * 8) * BN + sn * 32 + j * 8, BN);
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint e = tid; e < (BM * BN) / 4; e += SG * 32) {
-    const uint r = e / (BN / 4), c = (e % (BN / 4)) * 4;
-    const uint m = m0 + r, n = n0 + c;
-    if (m >= a.M || n >= a.N) continue;
-    float4 v = float4(*(threadgroup half4*)(Cs + r * BN + c));
-    if (a.has_bias) v += *(device const float4*)(bias + n);
-    if (a.silu) v = float4(silu_f(v.x), silu_f(v.y), silu_f(v.z), silu_f(v.w));
-    device half4* o = (device half4*)(y + m * a.N + n);
-    *o = a.accumulate ? half4(float4(*o) + v) : half4(v);
-  }
+kernel void bias_silu_f16(device half* y [[buffer(0)]],
+                          device const float* bias [[buffer(1)]],
+                          constant BiasSiluArgs& a [[buffer(2)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+  uint n = gid.x, m = gid.y;
+  if (n >= a.N || m >= a.M) return;
+  float v = float(y[m * a.N + n]);
+  if (a.has_bias) v += bias[n];
+  if (a.silu) v = silu_f(v);
+  y[m * a.N + n] = half(v);
 }
 
 // Fused w12 + SwiGLU: y[M, ff] = silu(x[M, K] * W1[ff, K]^T) * (x[M, K] * W2[ff, K]^T)
@@ -762,84 +714,6 @@ kernel void gemm_f16_swiglu(device const half* x [[buffer(0)]],
     if (m >= a.M || n >= a.N) continue;
     float4 va = *(threadgroup float4*)(Cs_a + r * BN + c);
     float4 vb = *(threadgroup float4*)(Cs_b + r * BN + c);
-    float4 res = float4(silu_f(va.x) * vb.x, silu_f(va.y) * vb.y, silu_f(va.z) * vb.z, silu_f(va.w) * vb.w);
-    *(device half4*)(y + m * a.N + n) = half4(res);
-  }
-}
-
-// Fused w12 + SwiGLU with pure FP16 accumulation (simdgroup_half8x8)
-kernel void gemm_f16_swiglu_hacc(device const half* x [[buffer(0)]],
-                                 device const half* W12 [[buffer(1)]],
-                                 device half* y [[buffer(2)]],
-                                 constant GemmArgs& a [[buffer(3)]],
-                                 uint2 tg [[threadgroup_position_in_grid]],
-                                 uint tid [[thread_index_in_threadgroup]],
-                                 uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup half smem[(BM_SW + 2 * BN) * LDS_F16]; // 12800 bytes (>= BM_SW*BN*2*2 = 8192)
-  threadgroup half* As = smem;
-  threadgroup half* Bs1 = As + BM_SW * LDS_F16;
-  threadgroup half* Bs2 = Bs1 + BN * LDS_F16;
-  const uint m0 = tg.y * BM_SW, n0 = tg.x * BN;
-  const uint sm = sg >> 1, sn = sg & 1u;
-  device const half* W1 = W12;
-  device const half* W2 = W12 + a.N * a.K;
-
-  simdgroup_half8x8 acc_a[2][4], acc_b[2][4];
-  for (uint i = 0; i < 2; i++)
-    for (uint j = 0; j < 4; j++) {
-      acc_a[i][j] = make_filled_simdgroup_matrix<half, 8>(0.0h);
-      acc_b[i][j] = make_filled_simdgroup_matrix<half, 8>(0.0h);
-    }
-
-  for (uint k0 = 0; k0 < a.K; k0 += BK) {
-    for (uint e = tid; e < BM_SW * BK / 4; e += SG * 32) {
-      const uint r = e / (BK / 4), c = (e % (BK / 4)) * 4, k = k0 + c;
-      half4 va = half4(0.0h);
-      const uint m = m0 + r;
-      if (m < a.M && k < a.K) va = *(device const half4*)(x + m * a.K + k);
-      *(threadgroup half4*)(As + r * LDS_F16 + c) = va;
-    }
-    for (uint e = tid; e < BN * BK / 4; e += SG * 32) {
-      const uint r = e / (BK / 4), c = (e % (BK / 4)) * 4, k = k0 + c;
-      half4 vb1 = half4(0.0h), vb2 = half4(0.0h);
-      const uint n = n0 + r;
-      if (n < a.N && k < a.K) {
-        vb1 = *(device const half4*)(W1 + n * a.K + k);
-        vb2 = *(device const half4*)(W2 + n * a.K + k);
-      }
-      *(threadgroup half4*)(Bs1 + r * LDS_F16 + c) = vb1;
-      *(threadgroup half4*)(Bs2 + r * LDS_F16 + c) = vb2;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint kk = 0; kk < BK; kk += 8) {
-      simdgroup_half8x8 af[2], bf1[4], bf2[4];
-      for (uint i = 0; i < 2; i++) simdgroup_load(af[i], As + (sm * 16 + i * 8) * LDS_F16 + kk, LDS_F16);
-      for (uint j = 0; j < 4; j++) {
-        simdgroup_load(bf1[j], Bs1 + (sn * 32 + j * 8) * LDS_F16 + kk, LDS_F16, ulong2(0, 0), true);
-        simdgroup_load(bf2[j], Bs2 + (sn * 32 + j * 8) * LDS_F16 + kk, LDS_F16, ulong2(0, 0), true);
-      }
-      for (uint i = 0; i < 2; i++)
-        for (uint j = 0; j < 4; j++) {
-          simdgroup_multiply_accumulate(acc_a[i][j], af[i], bf1[j], acc_a[i][j]);
-          simdgroup_multiply_accumulate(acc_b[i][j], af[i], bf2[j], acc_b[i][j]);
-        }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-  threadgroup half* Cs_a = smem;
-  threadgroup half* Cs_b = smem + BM_SW * BN;
-  for (uint i = 0; i < 2; i++)
-    for (uint j = 0; j < 4; j++) {
-      simdgroup_store(acc_a[i][j], Cs_a + (sm * 16 + i * 8) * BN + sn * 32 + j * 8, BN);
-      simdgroup_store(acc_b[i][j], Cs_b + (sm * 16 + i * 8) * BN + sn * 32 + j * 8, BN);
-    }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint e = tid; e < (BM_SW * BN) / 4; e += SG * 32) {
-    const uint r = e / (BN / 4), c = (e % (BN / 4)) * 4;
-    const uint m = m0 + r, n = n0 + c;
-    if (m >= a.M || n >= a.N) continue;
-    float4 va = float4(*(threadgroup half4*)(Cs_a + r * BN + c));
-    float4 vb = float4(*(threadgroup half4*)(Cs_b + r * BN + c));
     float4 res = float4(silu_f(va.x) * vb.x, silu_f(va.y) * vb.y, silu_f(va.z) * vb.z, silu_f(va.w) * vb.w);
     *(device half4*)(y + m * a.N + n) = half4(res);
   }

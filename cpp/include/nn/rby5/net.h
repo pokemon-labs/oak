@@ -119,7 +119,7 @@ struct Timing {
   double gpu_s = 0.0;
 };
 
-enum class GpuMode { Off = 0, Fp32 = 1, Fp16 = 2, Fp16Fast = 3, Fp16Hacc = 4 };
+enum class GpuMode { Off = 0, Fp32 = 1, Fp16 = 2, Fp16Fast = 3, Mps = 4 };
 
 inline const char *gpu_mode_name(GpuMode m) {
   switch (m) {
@@ -131,8 +131,8 @@ inline const char *gpu_mode_name(GpuMode m) {
     return "fp16";
   case GpuMode::Fp16Fast:
     return "fp16_fast";
-  case GpuMode::Fp16Hacc:
-    return "fp16_hacc";
+  case GpuMode::Mps:
+    return "mps";
   }
   return "off";
 }
@@ -146,10 +146,10 @@ inline GpuMode parse_gpu_mode(const std::string &s) {
     return GpuMode::Fp16;
   if (s == "fp16_fast" || s == "fast" || s == "auto" || s == "1" || s == "true")
     return GpuMode::Fp16Fast;
-  if (s == "fp16_hacc" || s == "hacc")
-    return GpuMode::Fp16Hacc;
+  if (s == "mps")
+    return GpuMode::Mps;
   throw std::invalid_argument("unknown gpu mode: " + s +
-                              " (expected off|fp32|fp16|fp16_fast|fp16_hacc)");
+                              " (expected off|fp32|fp16|fp16_fast|mps)");
 }
 
 inline std::atomic<int> &threads_setting() {

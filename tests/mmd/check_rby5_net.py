@@ -231,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ckpt", default="", help="Optional PyTorch .pt for CPU parity")
     p.add_argument("--threads", type=int, default=3)
     p.add_argument("--bench", action="store_true")
-    p.add_argument("--modes", default="fp32,fp16,fp16_fast,fp16_hacc")
+    p.add_argument("--modes", default="fp16,fp16_fast,mps")
     p.add_argument("--bench-batches", default="1,8,64,256,1024")
     args = p.parse_args(argv)
 

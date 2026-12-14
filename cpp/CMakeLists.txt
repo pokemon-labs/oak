@@ -127,7 +127,7 @@ if(APPLE)
   set_target_properties(rby5net PROPERTIES
     OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED ON OBJCXX_EXTENSIONS OFF)
   set_source_files_properties(include/nn/rby5/net-metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-  target_link_libraries(rby5net PRIVATE "-framework Accelerate" "-framework Metal" "-framework Foundation")
+  target_link_libraries(rby5net PRIVATE "-framework Accelerate" "-framework Metal" "-framework MetalPerformanceShaders" "-framework Foundation")
 else()
   target_link_libraries(rby5net PRIVATE eigen)
   if(OpenMP_CXX_FOUND)
