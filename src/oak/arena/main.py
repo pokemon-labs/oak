@@ -32,6 +32,7 @@ from oak.nn.rby5_native import (
     Rby5NativeEvaluator,
     check_gpu,
     load as load_net,
+    make_synthetic_obs,
 )
 from oak.search.rby5_native import ALGOS, NativeSearchConfig, Rby5NativeSearch
 
@@ -191,6 +192,8 @@ class Bot:
         self.turn = 0
         self.decisions = 0
         self.last_search = 0.0
+        self.search_times: list[float] = []
+        self.tier_counts: dict[str, int] = {}
         self.broken = False
         self.rng = np.random.default_rng()
 
@@ -262,9 +265,27 @@ class Bot:
         self.buffer.append(line)
         if line.startswith("|win|") or line == "|tie" or line.startswith("|tie|"):
             self.flush()
-            log("ended:", line, f"after {self.decisions} decisions, turn {self.turn}")
+            self._log_summary(line)
             return True
         return False
+
+    def _log_summary(self, end_line: str) -> None:
+        t = self.eval.net.timing
+        total_rows = int(t["policy_rows"] + t["value_rows"] + t["sample_rows"])
+        total_net = float(t["policy_s"] + t["value_s"] + t["sample_s"])
+        gpu_s = float(t["gpu_s"])
+        rps = total_rows / total_net if total_net > 0 else 0.0
+        tiers_str = " ".join(f"{k}={v}" for k, v in sorted(self.tier_counts.items()))
+        if self.search_times:
+            st = np.asarray(self.search_times, dtype=np.float64)
+            s_str = f"search mean={st.mean():.2f}s p50={np.median(st):.2f}s max={st.max():.2f}s"
+        else:
+            s_str = "search=none"
+        log(
+            f"ended: {end_line} after {self.decisions} decisions, turn {self.turn}; "
+            f"{s_str}; net={total_rows} rows in {total_net:.2f}s (gpu {gpu_s:.2f}s, "
+            f"{rps:.0f} r/s); tiers: {tiers_str or 'none'}"
+        )
 
     def answer(self, text: str) -> None:
         if not self.broken:
@@ -333,12 +354,14 @@ class Bot:
                 log("search failed, playing net pick:", repr(e))
                 traceback.print_exc(file=sys.stderr)
             self.last_search = time.monotonic() - tic
-            if how != "net" and self.budget_ctrl is not None:
-                self.budget_ctrl.observe(
-                    self.search.last_rollouts,
-                    self.search.last_evals,
-                    self.last_search,
-                )
+            if how != "net":
+                self.search_times.append(self.last_search)
+                if self.budget_ctrl is not None:
+                    self.budget_ctrl.observe(
+                        self.search.last_rollouts,
+                        self.search.last_evals,
+                        self.last_search,
+                    )
             net1 = dict(self.eval.net.timing)
             split = " ".join(f"{k} {v:.2f}" for k, v in self.search.last_timing.items())
             net_s = (
@@ -370,6 +393,7 @@ class Bot:
                 nps = nodes / self.last_search
 
         self.decisions += 1
+        self.tier_counts[how] = self.tier_counts.get(how, 0) + 1
         cmd = bare(c.choice_action(pick))
         if cmd in self.refused:
             leg = np.flatnonzero(legal[0])
@@ -547,6 +571,33 @@ def main(argv: list[str] | None = None) -> int:
             f"search: algo={cfg.algo} d={cfg.depth} r={cfg.rounds} b={cfg.budget} "
             f"types={cfg.types_a}x{cfg.types_b} tiers={tiers or 'fixed'} target_s={args.target_sec}"
         )
+
+    # Quick warmup + throughput probe (seeds BudgetController before Turn 1
+    # and logs real hardware rows/s in the 16 KiB head of diagnostic stderr).
+    try:
+        wb = min(256, args.act_rows)
+        wu8, wi16, wleg = make_synthetic_obs(wb, seed=99)
+        evaluator.sample_actions(wu8, wi16, wleg, seed=1)
+        evaluator.eval_values(wu8, wi16, wleg)
+        net.reset_timing()
+        tw0 = time.perf_counter()
+        evaluator.sample_actions(wu8, wi16, wleg, seed=2)
+        tw1 = time.perf_counter()
+        evaluator.eval_values(wu8, wi16, wleg)
+        tw2 = time.perf_counter()
+        samp_rps = wb / max(tw1 - tw0, 1e-6)
+        val_rps = wb / max(tw2 - tw1, 1e-6)
+        # Weighted throughput (rollouts are ~85% sample, ~15% value_only)
+        eff_rps = 0.85 * samp_rps + 0.15 * val_rps
+        if budget_ctrl is not None:
+            budget_ctrl.rows_per_sec = eff_rps
+        log(
+            f"warmup (B={wb}): sample={samp_rps:.0f} r/s, value_only={val_rps:.0f} r/s, "
+            f"seed_rps={eff_rps:.0f} r/s"
+        )
+        net.reset_timing()
+    except Exception as e:  # noqa: BLE001
+        log(f"warmup skipped: {e!r}")
 
     log(f"loaded in {time.monotonic() - t0:.2f} s; cfg={net.config}")
     send("/ready")
