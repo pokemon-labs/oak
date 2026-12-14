@@ -48,20 +48,29 @@ class Rby5NativeSearch:
 
     def _rollout_loop(self, seed: int) -> int:
         r = self.r
-        obs = r.reset(seed)
+        obs = r.start(seed)
         steps = 0
         while not r.done:
             u8, i16, legal = obs["u8"], obs["i16"], obs["legal"]
-            if len(u8):
-                picks = self.eval.sample_actions(u8, i16, legal, seed + steps * 997)
-            else:
-                picks = np.empty((0,), dtype=np.uint8)
-            obs = r.step(picks)
+            leaf = np.asarray(obs["leaf"], dtype=bool)
+            D = len(u8)
+            picks = np.zeros((D,), dtype=np.uint8)
+            vals = np.zeros((D,), dtype=np.float32)
+            non_leaf = np.flatnonzero(~leaf)
+            is_leaf = np.flatnonzero(leaf)
+            if len(non_leaf):
+                picks[non_leaf] = self.eval.sample_actions(
+                    u8[non_leaf],
+                    i16[non_leaf],
+                    legal[non_leaf],
+                    seed + steps * 997,
+                )
+            if len(is_leaf):
+                vals[is_leaf] = self.eval.eval_values(
+                    u8[is_leaf], i16[is_leaf], legal[is_leaf]
+                )
+            obs = r.step(picks, vals)
             steps += 1
-        leaf = r.leaf_obs()
-        if len(leaf["u8"]):
-            vals = self.eval.eval_values(leaf["u8"], leaf["i16"], leaf["legal"])
-            r.set_leaf_values(vals)
         return steps
 
     @staticmethod
@@ -106,14 +115,14 @@ class Rby5NativeSearch:
         )
 
         r.clear()
-        r.add_root(client, worlds, c.reps, c.depth, seed)
+        r.add_client(client, worlds, c.reps, c.depth, seed)
         t1 = time.perf_counter()
         self._rollout_loop(seed + 1)
         t2 = time.perf_counter()
 
         lp, _, _ = self.eval.eval_policy_value(u8, i16, legal)
         rho = magnet_safe_logp_np(legal, c.magnet)[0]
-        q = np.asarray(r.root_values(0), dtype=np.float64)
+        q = np.asarray(r.q(0), dtype=np.float64)
         lam = c.alpha + c.beta
         logits = (q + c.alpha * rho + c.beta * lp[0]) / lam
         _, p = safe_log_softmax_np(logits[None].astype(np.float32), legal)
@@ -121,7 +130,7 @@ class Rby5NativeSearch:
         pick = int(self.rng.choice(ACTIONS, p=p / p.sum()))
         v = float(np.sum(p * q))
         t3 = time.perf_counter()
-        self.last_rollouts = int(r.rollout_count)
+        self.last_rollouts = int(r.rollouts)
         self.last_timing = {
             "sample": t1 - t0,
             "rollouts": t2 - t1,
@@ -134,7 +143,7 @@ class Rby5NativeSearch:
         c = self.cfg
         r = self.r
         r.clear()
-        r.add_root_joint(client, c.types_a, c.types_b, c.depth, seed)
+        r.add_joint_client(client, c.types_a, c.types_b, c.depth, seed)
         lay = r.joint_layout()
         t_sample = time.perf_counter()
 

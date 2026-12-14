@@ -167,6 +167,7 @@ jobs:
           echo "== device & search times"; grep -h -E "gpu (on|off)|loaded in|search split" arena-*-p1.err | head -60 || true
           ! grep -E 'forfeit|exit [1-9]|invalid [1-9]' games.txt
           ! grep -l 'client failed' arena-*-p1.err
+          ! grep -l 'search failed' arena-*-p1.err
 
       - name: Release (GitHub + private HF copy)
         if: github.event.inputs.version != ''
