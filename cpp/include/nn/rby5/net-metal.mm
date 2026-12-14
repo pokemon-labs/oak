@@ -106,7 +106,8 @@ struct MetalBackend {
   Config cfg;
   GpuMode mode = GpuMode::Fp16Fast;
   bool use_fp16 = true;
-  bool use_small_m = true;
+  bool use_fast = true;
+  bool use_hacc = false;
 
   // Pipelines
   id<MTLComputePipelineState> p_unpack_field = nil;
@@ -117,6 +118,10 @@ struct MetalBackend {
   id<MTLComputePipelineState> p_assemble_f16 = nil;
   id<MTLComputePipelineState> p_gemm_f32 = nil;
   id<MTLComputePipelineState> p_gemm_f16 = nil;
+  id<MTLComputePipelineState> p_gemm_f16_opt = nil;
+  id<MTLComputePipelineState> p_gemm_f16_hacc = nil;
+  id<MTLComputePipelineState> p_gemm_f16_swiglu = nil;
+  id<MTLComputePipelineState> p_gemm_f16_swiglu_hacc = nil;
   id<MTLComputePipelineState> p_gemm_f16_m16 = nil;
   id<MTLComputePipelineState> p_gemm_f16_slim = nil;
   id<MTLComputePipelineState> p_rms_f32 = nil;
@@ -196,7 +201,7 @@ struct MetalBackend {
       [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
       return;
     }
-    if (use_small_m && M <= 8) {
+    if (use_fast && M <= 2) {
       [enc setComputePipelineState:p_gemm_f16_slim];
       [enc setBuffer:x offset:x_off atIndex:0];
       [enc setBuffer:w_buf offset:w.w_bytes atIndex:1];
@@ -207,7 +212,7 @@ struct MetalBackend {
           threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
       return;
     }
-    if (use_small_m && M <= 32) {
+    if (use_fast && M <= 32) {
       [enc setComputePipelineState:p_gemm_f16_m16];
       [enc setBuffer:x offset:x_off atIndex:0];
       [enc setBuffer:w_buf offset:w.w_bytes atIndex:1];
@@ -218,7 +223,9 @@ struct MetalBackend {
       [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
       return;
     }
-    [enc setComputePipelineState:p_gemm_f16];
+    id<MTLComputePipelineState> pso =
+        use_hacc ? p_gemm_f16_hacc : (use_fast ? p_gemm_f16_opt : p_gemm_f16);
+    [enc setComputePipelineState:pso];
     [enc setBuffer:x offset:x_off atIndex:0];
     [enc setBuffer:w_buf offset:w.w_bytes atIndex:1];
     [enc setBuffer:f32_buf offset:w.b_bytes atIndex:2];
@@ -226,6 +233,31 @@ struct MetalBackend {
     [enc setBytes:&args length:sizeof(args) atIndex:4];
     MTLSize grid = MTLSizeMake((w.N + 63) / 64, (M + 63) / 64, 1);
     [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  }
+
+  void encode_w12_swiglu(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> x,
+                         const WeightOff &w12, id<MTLBuffer> y, uint32_t M) {
+    const uint32_t ff = uint32_t(cfg.ff);
+    if (use_fast && M >= 16) {
+      GemmArgs args{M, ff, w12.K, 0u, 0u, 0u};
+      [enc setComputePipelineState:(use_hacc ? p_gemm_f16_swiglu_hacc
+                                             : p_gemm_f16_swiglu)];
+      [enc setBuffer:x offset:0 atIndex:0];
+      [enc setBuffer:w_buf offset:w12.w_bytes atIndex:1];
+      [enc setBuffer:y offset:0 atIndex:2];
+      [enc setBytes:&args length:sizeof(args) atIndex:3];
+      MTLSize grid = MTLSizeMake((ff + 63) / 64, (M + 31) / 32, 1);
+      [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      return;
+    }
+    encode_gemm(enc, x, 0, w12, b_ffn.b, 0, M, false, false);
+    SwigluArgs sw{M, ff};
+    [enc setComputePipelineState:(use_fp16 ? p_swiglu_f16 : p_swiglu_f32)];
+    [enc setBuffer:b_ffn.b offset:0 atIndex:0];
+    [enc setBuffer:y offset:0 atIndex:1];
+    [enc setBytes:&sw length:sizeof(sw) atIndex:2];
+    [enc dispatchThreads:MTLSizeMake(ff, M, 1)
+        threadsPerThreadgroup:MTLSizeMake(std::min(64u, ff), 1, 1)];
   }
 
   void encode_rms(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> x,
@@ -290,7 +322,6 @@ struct MetalBackend {
   void encode_embed_and_trunk(id<MTLComputeCommandEncoder> enc, int B,
                               bool value_only) {
     const uint32_t d = uint32_t(cfg.d);
-    const uint32_t ff = uint32_t(cfg.ff);
     const uint32_t BT = uint32_t(B) * TOKENS;
     const uint32_t as_fp16 = use_fp16 ? 1u : 0u;
     UnpackArgs uargs{uint32_t(B), as_fp16};
@@ -413,18 +444,7 @@ struct MetalBackend {
       encode_gemm(enc, b_attn.b, 0, blk.proj, b_x.b, 0, BT, false, true);
 
       encode_rms(enc, b_x.b, blk.norm2, b_h.b, BT);
-      encode_gemm(enc, b_h.b, 0, blk.w12, b_ffn.b, 0, BT, false, false);
-
-      {
-        SwigluArgs sw{BT, ff};
-        [enc setComputePipelineState:(use_fp16 ? p_swiglu_f16 : p_swiglu_f32)];
-        [enc setBuffer:b_ffn.b offset:0 atIndex:0];
-        [enc setBuffer:b_swiglu.b offset:0 atIndex:1];
-        [enc setBytes:&sw length:sizeof(sw) atIndex:2];
-        [enc dispatchThreads:MTLSizeMake(ff, BT, 1)
-            threadsPerThreadgroup:MTLSizeMake(std::min(64u, ff), 1, 1)];
-      }
-
+      encode_w12_swiglu(enc, b_h.b, blk.w12, b_swiglu.b, BT);
       encode_gemm(enc, b_swiglu.b, 0, blk.w3, b_x.b, 0, BT, false, true);
     }
   }
@@ -543,7 +563,6 @@ struct MetalBackend {
 
       // Last block: CLS token (index 0) only
       const uint32_t d = uint32_t(cfg.d);
-      const uint32_t ff = uint32_t(cfg.ff);
       const uint32_t BT = uint32_t(B) * TOKENS;
       const BlockOff &blk = blocks[cfg.depth - 1];
 
@@ -604,17 +623,7 @@ struct MetalBackend {
 
       // FFN on CLS token only: norm2 -> w12 -> swiglu -> w3 (accumulate)
       encode_rms(enc, b_cls_tmp.b, blk.norm2, b_q0.b, uint32_t(B));
-      encode_gemm(enc, b_q0.b, 0, blk.w12, b_ffn.b, 0, uint32_t(B), false,
-                  false);
-      {
-        SwigluArgs sw{uint32_t(B), ff};
-        [enc setComputePipelineState:(use_fp16 ? p_swiglu_f16 : p_swiglu_f32)];
-        [enc setBuffer:b_ffn.b offset:0 atIndex:0];
-        [enc setBuffer:b_swiglu.b offset:0 atIndex:1];
-        [enc setBytes:&sw length:sizeof(sw) atIndex:2];
-        [enc dispatchThreads:MTLSizeMake(ff, uint32_t(B), 1)
-            threadsPerThreadgroup:MTLSizeMake(std::min(64u, ff), 1, 1)];
-      }
+      encode_w12_swiglu(enc, b_q0.b, blk.w12, b_swiglu.b, uint32_t(B));
       encode_gemm(enc, b_swiglu.b, 0, blk.w3, b_cls_tmp.b, 0, uint32_t(B), false,
                   true);
 
@@ -685,8 +694,10 @@ make_metal(const Net &net, GpuMode mode, std::string &err) {
     m->dev_name = [[dev name] UTF8String];
     m->cfg = net.config();
     m->mode = mode;
-    m->use_fp16 = (mode == GpuMode::Fp16 || mode == GpuMode::Fp16Fast);
-    m->use_small_m = (mode == GpuMode::Fp16Fast);
+    m->use_fp16 = (mode == GpuMode::Fp16 || mode == GpuMode::Fp16Fast ||
+                   mode == GpuMode::Fp16Hacc);
+    m->use_fast = (mode == GpuMode::Fp16Fast || mode == GpuMode::Fp16Hacc);
+    m->use_hacc = (mode == GpuMode::Fp16Hacc);
 
     try {
       m->p_unpack_field = m->make_pso("unpack_field");
@@ -697,6 +708,10 @@ make_metal(const Net &net, GpuMode mode, std::string &err) {
       m->p_assemble_f16 = m->make_pso("assemble_f16");
       m->p_gemm_f32 = m->make_pso("gemm_f32");
       m->p_gemm_f16 = m->make_pso("gemm_f16");
+      m->p_gemm_f16_opt = m->make_pso("gemm_f16_opt");
+      m->p_gemm_f16_hacc = m->make_pso("gemm_f16_hacc");
+      m->p_gemm_f16_swiglu = m->make_pso("gemm_f16_swiglu");
+      m->p_gemm_f16_swiglu_hacc = m->make_pso("gemm_f16_swiglu_hacc");
       m->p_gemm_f16_m16 = m->make_pso("gemm_f16_m16");
       m->p_gemm_f16_slim = m->make_pso("gemm_f16_slim");
       m->p_rms_f32 = m->make_pso("rms_norm_f32");
