@@ -46,7 +46,9 @@ def log(*a):
 
 
 def bare(choice: str) -> str:
-    return choice[len("/choose ") :] if choice.startswith("/choose ") else choice
+    if choice.startswith("/choose "):
+        choice = choice[len("/choose ") :]
+    return choice.split("|", 1)[0]
 
 
 def send(line: str) -> None:
@@ -57,14 +59,24 @@ def send(line: str) -> None:
 def info_line(
     win: float, policy: dict[str, float], nodes: int | None, nps: float | None
 ) -> str | None:
-    d: dict[str, object] = {"win": round(float(np.clip(win, 0.0, 1.0)), 4)}
+    d: dict[str, object] = {}
+    if win is not None and math.isfinite(float(win)):
+        d["win"] = round(float(np.clip(win, 0.0, 1.0)), 4)
     if policy:
         top = sorted(policy.items(), key=lambda kv: -kv[1])[:INFO_POLICY]
-        d["policy"] = {k: round(float(v), 4) for k, v in top if v > 1e-4}
-    if nodes is not None:
+        pol = {
+            k: round(float(np.clip(v, 0.0, 1.0)), 4)
+            for k, v in top
+            if math.isfinite(float(v)) and v > 1e-4
+        }
+        if pol:
+            d["policy"] = pol
+    if nodes is not None and int(nodes) >= 0:
         d["nodes"] = int(nodes)
-    if nps is not None and math.isfinite(nps):
-        d["nps"] = round(float(nps), 1)
+    if nps is not None and math.isfinite(float(nps)) and nps >= 0:
+        d["nps"] = int(round(float(nps)))
+    if not d:
+        return None
     s = "/info " + json.dumps(d, separators=(",", ":"))
     return s if len(s) <= INFO_CHARS else None
 
