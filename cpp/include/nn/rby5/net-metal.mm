@@ -212,10 +212,10 @@ struct MetalBackend {
     return mm;
   }
 
-  void encode_gemm(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> &enc,
-                   id<MTLBuffer> x, size_t x_off, const WeightOff &w,
-                   id<MTLBuffer> y, size_t y_off, uint32_t M, bool do_silu,
-                   bool accumulate) {
+  void encode_gemm(id<MTLCommandBuffer> cb,
+                   __strong id<MTLComputeCommandEncoder> &enc, id<MTLBuffer> x,
+                   size_t x_off, const WeightOff &w, id<MTLBuffer> y,
+                   size_t y_off, uint32_t M, bool do_silu, bool accumulate) {
     if (M == 0)
       return;
     GemmArgs args{M, w.N, w.K, w.has_bias ? 1u : 0u, do_silu ? 1u : 0u,
@@ -305,8 +305,9 @@ struct MetalBackend {
   }
 
   void encode_w12_swiglu(id<MTLCommandBuffer> cb,
-                         id<MTLComputeCommandEncoder> &enc, id<MTLBuffer> x,
-                         const WeightOff &w12, id<MTLBuffer> y, uint32_t M) {
+                         __strong id<MTLComputeCommandEncoder> &enc,
+                         id<MTLBuffer> x, const WeightOff &w12, id<MTLBuffer> y,
+                         uint32_t M) {
     const uint32_t ff = uint32_t(cfg.ff);
     if (use_fast && !use_mps && M >= 16) {
       GemmArgs args{M, ff, w12.K, 0u, 0u, 0u};
@@ -389,7 +390,7 @@ struct MetalBackend {
   }
 
   void encode_embed_and_trunk(id<MTLCommandBuffer> cb,
-                              id<MTLComputeCommandEncoder> &enc, int B,
+                              __strong id<MTLComputeCommandEncoder> &enc, int B,
                               bool value_only) {
     const uint32_t d = uint32_t(cfg.d);
     const uint32_t BT = uint32_t(B) * TOKENS;
