@@ -65,6 +65,8 @@ struct PolicyDotArgs {
   uint32_t B, d, is_fp16, do_sample;
   float inv_sqrt_d;
   uint32_t seed_lo, seed_hi;
+  float clip;
+  float temp;
 };
 
 struct Buf {
@@ -522,8 +524,9 @@ struct MetalBackend {
 
   void run_policy_or_sample(int B, const uint8_t *u8, const int16_t *i16,
                             const uint8_t *legal, bool do_sample, uint64_t seed,
-                            float *out_logits, float *out_vlogits,
-                            uint8_t *out_picks, double &gpu_seconds) {
+                            float clip, float temp, float *out_logits,
+                            float *out_vlogits, uint8_t *out_picks,
+                            double &gpu_seconds) {
     @autoreleasepool {
       ensure_scratch(B, false);
       std::memcpy(b_u8.ptr(), u8, size_t(B) * U8_FIELDS);
@@ -580,7 +583,9 @@ struct MetalBackend {
                          do_sample ? 1u : 0u,
                          1.0f / std::sqrt(float(d)),
                          uint32_t(seed & 0xFFFFFFFFu),
-                         uint32_t(seed >> 32)};
+                         uint32_t(seed >> 32),
+                         clip,
+                         temp};
         [enc setComputePipelineState:p_policy_dot];
         [enc setBuffer:b_pol_qout.b offset:0 atIndex:0];
         [enc setBuffer:b_pol_qout.b offset:0 atIndex:1];
@@ -926,8 +931,8 @@ void metal_policy_value(MetalBackend &m, int B, const uint8_t *u8,
                         const int16_t *i16, const uint8_t *legal,
                         float *out_logits, float *out_vlogits,
                         double &gpu_seconds) {
-  m.run_policy_or_sample(B, u8, i16, legal, false, 0, out_logits, out_vlogits,
-                         nullptr, gpu_seconds);
+  m.run_policy_or_sample(B, u8, i16, legal, false, 0, 0.0f, 1.0f, out_logits,
+                         out_vlogits, nullptr, gpu_seconds);
 }
 
 void metal_value_only(MetalBackend &m, int B, const uint8_t *u8,
@@ -938,10 +943,10 @@ void metal_value_only(MetalBackend &m, int B, const uint8_t *u8,
 
 void metal_sample_actions(MetalBackend &m, int B, const uint8_t *u8,
                           const int16_t *i16, const uint8_t *legal,
-                          uint64_t seed, uint8_t *out_picks,
-                          double &gpu_seconds) {
-  m.run_policy_or_sample(B, u8, i16, legal, true, seed, nullptr, nullptr,
-                         out_picks, gpu_seconds);
+                          uint64_t seed, float clip, float temp,
+                          uint8_t *out_picks, double &gpu_seconds) {
+  m.run_policy_or_sample(B, u8, i16, legal, true, seed, clip, temp, nullptr,
+                         nullptr, out_picks, gpu_seconds);
 }
 
 } // namespace NN::Rby5

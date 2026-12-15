@@ -40,7 +40,7 @@ if [ "$(uname)" = Darwin ]; then
   done
 fi
 
-run_args="${RUN_ARGS:---algo rd_mat --depth 4 --rounds 4 --budget 8177 --budget-tiers 2044,4088,8177,16355 --target-sec 8.0}"
+run_args="${RUN_ARGS:---algo rd_mat --depth 4 --rounds 4 --budget 8177 --budget-tiers 2044,4088,8177,16355 --target-sec 8.0 --temp 1.0 --clip 1.0 --rollout-temp 1.0 --rollout-clip 0.0}"
 cat > "$dist/run" <<EOF
 #!/bin/bash
 # pkmn.ai entry point: torch-free Oak rby5 Metal bot (oak.arena.main).

@@ -18,6 +18,7 @@ from oak import env as oak_env
 from oak.nn.rby5_native import (
     ACTIONS,
     Rby5NativeEvaluator,
+    clip_policy_np,
     magnet_safe_logp_np,
     safe_log_softmax_np,
 )
@@ -55,7 +56,11 @@ class NativeSearchConfig:
     ix_gamma: float = 0.05
     init_from_net: bool = True
     use_avg: bool = True
-    # Action selection
+    # Action selection (temp applied before clip)
+    temp: float = 1.0
+    clip: float = 1.0
+    rollout_temp: float = 1.0
+    rollout_clip: float = 0.0
     greedy: bool = False
     act_rows: int = 2048
 
@@ -169,6 +174,8 @@ class Rby5NativeSearch:
                     i16[non_leaf],
                     legal[non_leaf],
                     seed + steps * 997,
+                    clip=self.cfg.rollout_clip,
+                    temp=self.cfg.rollout_temp,
                 )
                 evals += len(non_leaf)
             if len(is_leaf):
@@ -248,7 +255,7 @@ class Rby5NativeSearch:
         lam = c.alpha + c.beta
         logits = (q + c.alpha * rho + c.beta * lp[0]) / lam
         _, p = safe_log_softmax_np(logits[None].astype(np.float32), legal)
-        p = p[0]
+        p = clip_policy_np(p[0], legal[0], c.clip, temp=c.temp)
         pick = self._pick_action(p, self.rng)
         v = float(np.sum(p * q))
         t3 = time.perf_counter()
@@ -260,7 +267,7 @@ class Rby5NativeSearch:
             "solve": t3 - t2,
             "total": t3 - t0,
         }
-        return pick, p, q, v
+        return pick, p.astype(np.float32), q, v
 
     def _search_mmd(self, client, budget, seed, t0):
         c = self.cfg
@@ -401,7 +408,7 @@ class Rby5NativeSearch:
         l0 = np.where(x["g1"][0], l0, -1e9)
         l0 -= l0.max()
         p = np.where(x["g1"][0], np.exp(l0), 0.0)
-        p /= p.sum()
+        p = clip_policy_np(p, x["g1"][0], c.clip, temp=c.temp)
         pick = self._pick_action(p, rng)
         v = float(np.sum(p * q1_a0))
         t_end = time.perf_counter()
@@ -551,8 +558,7 @@ class Rby5NativeSearch:
         p_out = (
             (p1_sum[0] / len(rd_budgets)) if (not is_matrix and c.use_avg) else p1[0]
         )
-        p_out = np.where(g1[0], p_out, 0.0)
-        p_out /= np.maximum(p_out.sum(), 1e-300)
+        p_out = clip_policy_np(p_out, g1[0], c.clip, temp=c.temp)
         pick = self._pick_action(p_out, rng)
         v = float(np.sum(p_out * q1_a0))
         t_end = time.perf_counter()

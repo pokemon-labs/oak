@@ -115,17 +115,18 @@ PYBIND11_MODULE(rby5net, m) {
       .def(
           "sample_actions",
           [](Net &net, const In<uint8_t> &u8, const In<int16_t> &i16,
-             const In<uint8_t> &legal, uint64_t seed) {
+             const In<uint8_t> &legal, uint64_t seed, float clip, float temp) {
             int B = check_inputs(u8, i16, legal);
             py::array_t<uint8_t> picks({B});
             {
               py::gil_scoped_release release;
               net.sample_actions(B, u8.data(), i16.data(), legal.data(), seed,
-                                 picks.mutable_data());
+                                 picks.mutable_data(), clip, temp);
             }
             return picks;
           },
-          py::arg("u8"), py::arg("i16"), py::arg("legal"), py::arg("seed") = 0)
+          py::arg("u8"), py::arg("i16"), py::arg("legal"), py::arg("seed") = 0,
+          py::arg("clip") = 0.0f, py::arg("temp") = 1.0f)
       .def("reset_timing", &Net::reset_timing)
       .def_property_readonly("timing", [](const Net &net) {
         const Timing &t = net.timing();

@@ -232,8 +232,8 @@ void metal_value_only(MetalBackend &m, int B, const uint8_t *u8,
                       float *out_value, double &gpu_seconds);
 void metal_sample_actions(MetalBackend &m, int B, const uint8_t *u8,
                           const int16_t *i16, const uint8_t *legal,
-                          uint64_t seed, uint8_t *out_picks,
-                          double &gpu_seconds);
+                          uint64_t seed, float clip, float temp,
+                          uint8_t *out_picks, double &gpu_seconds);
 
 class Net {
 public:
@@ -335,34 +335,74 @@ public:
   }
 
   // Policy forward + masked Gumbel-max sampling -> action index in [0..8].
+  // Temperature `temp` is applied to logits first (temp <= 0 => greedy argmax).
+  // When clip > 0, actions with p < clip / k (k = number of legal actions) are
+  // excluded before sampling.
   void sample_actions(int B, const uint8_t *u8, const int16_t *i16,
-                      const uint8_t *legal, uint64_t seed, uint8_t *out_picks) {
+                      const uint8_t *legal, uint64_t seed, uint8_t *out_picks,
+                      float clip = 0.0f, float temp = 1.0f) {
     if (B <= 0)
       return;
     auto t0 = std::chrono::steady_clock::now();
     if (metal_) {
       double gs = 0.0;
-      metal_sample_actions(*metal_, B, u8, i16, legal, seed, out_picks, gs);
+      metal_sample_actions(*metal_, B, u8, i16, legal, seed, clip, temp,
+                           out_picks, gs);
       timing_.gpu_s += gs;
     } else {
       std::vector<float> logits(size_t(B) * ACTIONS);
       std::vector<float> vlogits(size_t(B) * 3);
       cpu_forward(B, u8, i16, legal, false, logits.data(), vlogits.data(),
                   nullptr);
+      const bool greedy = temp <= 0.0f;
+      const float inv_t = greedy ? 1.0f : (1.0f / temp);
       for (int b = 0; b < B; b++) {
         const float *l = logits.data() + size_t(b) * ACTIONS;
         const uint8_t *g = legal + size_t(b) * ACTIONS;
+        if (greedy) {
+          float best = -std::numeric_limits<float>::infinity();
+          uint8_t pick = 0;
+          for (int a = 0; a < ACTIONS; a++) {
+            if (g[a] && l[a] > best) {
+              best = l[a];
+              pick = uint8_t(a);
+            }
+          }
+          out_picks[b] = pick;
+          continue;
+        }
+        float sl[ACTIONS];
+        float mx = -std::numeric_limits<float>::infinity();
+        int n_leg = 0;
+        for (int a = 0; a < ACTIONS; a++) {
+          if (!g[a]) {
+            sl[a] = -std::numeric_limits<float>::infinity();
+            continue;
+          }
+          sl[a] = l[a] * inv_t;
+          mx = std::max(mx, sl[a]);
+          n_leg++;
+        }
+        float min_l = -std::numeric_limits<float>::infinity();
+        if (clip > 0.0f && n_leg > 0) {
+          float sum_e = 0.0f;
+          for (int a = 0; a < ACTIONS; a++) {
+            if (g[a])
+              sum_e += std::exp(sl[a] - mx);
+          }
+          min_l = std::min(mx, mx + std::log(clip * sum_e / float(n_leg)));
+        }
         float best = -std::numeric_limits<float>::infinity();
         uint8_t pick = 0;
         for (int a = 0; a < ACTIONS; a++) {
-          if (!g[a])
+          if (!g[a] || sl[a] < min_l)
             continue;
           uint64_t h = splitmix64(seed ^ (uint64_t(b) * 0x9E3779B97F4A7C15ULL +
                                           uint64_t(a) * 0xBF58476D1CE4E5B9ULL));
           float u = std::clamp(float((h >> 40) + 1) * (1.f / 16777217.f), 1e-7f,
                                1.f - 1e-7f);
           float gumbel = -std::log(-std::log(u));
-          float s = l[a] + gumbel;
+          float s = sl[a] + gumbel;
           if (s > best) {
             best = s;
             pick = uint8_t(a);
@@ -1112,7 +1152,7 @@ inline void metal_value_only(MetalBackend &, int, const uint8_t *,
                              double &) {}
 inline void metal_sample_actions(MetalBackend &, int, const uint8_t *,
                                  const int16_t *, const uint8_t *, uint64_t,
-                                 uint8_t *, double &) {}
+                                 float, float, uint8_t *, double &) {}
 #endif
 
 } // namespace NN::Rby5

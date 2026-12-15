@@ -1176,6 +1176,8 @@ struct PolicyDotArgs {
   uint B, d, is_fp16, do_sample;
   float inv_sqrt_d;
   uint seed_lo, seed_hi;
+  float clip;
+  float temp;
 };
 
 inline ulong splitmix64_gpu(ulong x) {
@@ -1225,21 +1227,50 @@ kernel void policy_dot_kernel(device const float* q_f [[buffer(0)]],
   }
   if (lane == 0) {
     if (a.do_sample) {
-      ulong seed = ulong(a.seed_lo) | (ulong(a.seed_hi) << 32);
-      float best = -INFINITY;
-      uchar pick = 0;
-      for (uint act = 0; act < ACTIONS; act++) {
-        if (!bl[act]) continue;
-        ulong h = splitmix64_gpu(seed ^ (ulong(b) * 0x9E3779B97F4A7C15UL + ulong(act) * 0xBF58476D1CE4E5B9UL));
-        float u = clamp(float((h >> 40) + 1UL) * (1.0f / 16777217.0f), 1e-7f, 1.0f - 1e-7f);
-        float g = -log(-log(u));
-        float s = logits[act] + g;
-        if (s > best) {
-          best = s;
-          pick = uchar(act);
+      if (a.temp <= 0.0f) {
+        float best = -INFINITY;
+        uchar pick = 0;
+        for (uint act = 0; act < ACTIONS; act++) {
+          if (bl[act] && logits[act] > best) {
+            best = logits[act];
+            pick = uchar(act);
+          }
         }
+        out_picks[b] = pick;
+      } else {
+        float inv_t = 1.0f / a.temp;
+        float mx = -INFINITY;
+        uint n_leg = 0;
+        for (uint act = 0; act < ACTIONS; act++) {
+          if (!bl[act]) continue;
+          logits[act] *= inv_t;
+          mx = max(mx, logits[act]);
+          n_leg++;
+        }
+        float min_l = -INFINITY;
+        if (a.clip > 0.0f && n_leg > 0) {
+          float sum_e = 0.0f;
+          for (uint act = 0; act < ACTIONS; act++) {
+            if (bl[act]) sum_e += exp(logits[act] - mx);
+          }
+          min_l = min(mx, mx + log(a.clip * sum_e / float(n_leg)));
+        }
+        ulong seed = ulong(a.seed_lo) | (ulong(a.seed_hi) << 32);
+        float best = -INFINITY;
+        uchar pick = 0;
+        for (uint act = 0; act < ACTIONS; act++) {
+          if (!bl[act] || logits[act] < min_l) continue;
+          ulong h = splitmix64_gpu(seed ^ (ulong(b) * 0x9E3779B97F4A7C15UL + ulong(act) * 0xBF58476D1CE4E5B9UL));
+          float u = clamp(float((h >> 40) + 1UL) * (1.0f / 16777217.0f), 1e-7f, 1.0f - 1e-7f);
+          float g = -log(-log(u));
+          float s = logits[act] + g;
+          if (s > best) {
+            best = s;
+            pick = uchar(act);
+          }
+        }
+        out_picks[b] = pick;
       }
-      out_picks[b] = pick;
     } else {
       for (uint act = 0; act < ACTIONS; act++)
         out_logits[b * ACTIONS + act] = logits[act];

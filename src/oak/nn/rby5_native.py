@@ -49,6 +49,39 @@ def safe_log_softmax_np(
     return lp.astype(np.float32), p.astype(np.float32)
 
 
+def clip_policy_np(
+    p: np.ndarray, legal: np.ndarray, clip: float, temp: float = 1.0
+) -> np.ndarray:
+    """Apply temperature `temp`, then zero legal actions with `p < clip / k` and renormalize."""
+    leg = np.asarray(legal, dtype=bool)
+    out = np.where(leg, np.maximum(np.asarray(p, dtype=np.float64), 0.0), 0.0)
+    s = out.sum(axis=-1, keepdims=True)
+    out = np.where(s > 0.0, out / np.maximum(s, 1e-300), 0.0)
+    t = float(temp)
+    if t <= 0.0:
+        mx = np.max(np.where(leg, out, -1.0), axis=-1, keepdims=True)
+        out = np.where(leg & (out >= mx), 1.0, 0.0)
+        s = out.sum(axis=-1, keepdims=True)
+        out = np.where(s > 0.0, out / np.maximum(s, 1e-300), 0.0)
+    elif t != 1.0:
+        pos = leg & (out > 0.0)
+        lp = np.where(pos, np.log(np.maximum(out, 1e-300)) / t, -np.inf)
+        mx = np.max(lp, axis=-1, keepdims=True)
+        mx = np.where(np.isfinite(mx), mx, 0.0)
+        e = np.where(pos, np.exp(lp - mx), 0.0)
+        s = e.sum(axis=-1, keepdims=True)
+        out = np.where(s > 0.0, e / np.maximum(s, 1e-300), 0.0)
+    c = float(clip)
+    if c > 0.0:
+        k = np.maximum(leg.sum(axis=-1, keepdims=True), 1)
+        mx = np.max(out, axis=-1, keepdims=True)
+        thr = np.minimum(c / k, mx)
+        out = np.where(leg & (out >= thr), out, 0.0)
+        s = out.sum(axis=-1, keepdims=True)
+        out = np.where(s > 0.0, out / np.maximum(s, 1e-300), 0.0)
+    return out
+
+
 def win_minus_loss_np(vlogits: np.ndarray) -> np.ndarray:
     """`P(win) - P(loss)` in `[-1, 1]` from `(loss, draw, win)` logits `[B, 3]`."""
     x = vlogits.astype(np.float64)
@@ -286,18 +319,39 @@ class Rby5NativeEvaluator:
         return lp
 
     def sample_actions(
-        self, u8: np.ndarray, i16: np.ndarray, legal: np.ndarray, seed: int
+        self,
+        u8: np.ndarray,
+        i16: np.ndarray,
+        legal: np.ndarray,
+        seed: int,
+        clip: float = 0.0,
+        temp: float = 1.0,
     ) -> np.ndarray:
         D = len(u8)
         if D == 0:
             return np.empty((0,), dtype=np.uint8)
         leg_u8 = np.ascontiguousarray(legal, dtype=np.uint8)
         out = np.empty((D,), dtype=np.uint8)
+        c = float(clip)
+        t = float(temp)
         for i in range(0, D, self.act_rows):
             j = min(D, i + self.act_rows)
-            out[i:j] = self.net.sample_actions(
-                u8[i:j], i16[i:j], leg_u8[i:j], int(seed + i) & 0xFFFFFFFFFFFFFFFF
-            )
+            if c > 0.0 or t != 1.0:
+                out[i:j] = self.net.sample_actions(
+                    u8[i:j],
+                    i16[i:j],
+                    leg_u8[i:j],
+                    int(seed + i) & 0xFFFFFFFFFFFFFFFF,
+                    c,
+                    t,
+                )
+            else:
+                out[i:j] = self.net.sample_actions(
+                    u8[i:j],
+                    i16[i:j],
+                    leg_u8[i:j],
+                    int(seed + i) & 0xFFFFFFFFFFFFFFFF,
+                )
             self.stats["policy_batches"] += 1
         self.stats["policy_infs"] += D
         return out

@@ -33,6 +33,7 @@ import json
 import math
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import numpy as np
@@ -44,8 +45,9 @@ from oak.search.rby5_gpu import (
     Rby5Evaluator,
     SearchBatchState,
     SearchSpec,
+    apply_pooled_gpu_results,
     budget_for_tier,
-    run_pooled_gpu_tick,
+    run_pooled_gpu_eval,
 )
 
 # ---------------------------------------------------------------------------
@@ -864,6 +866,8 @@ class TieredLeague:
         sprt_min_pairs: int = 6,
         fast_track_pairs: int = 10,
         cut: float = 0.05,
+        no_mutate: bool = False,
+        no_evolve: bool = False,
         seed: int = 1,
     ):
         self.dir = out_dir
@@ -877,6 +881,8 @@ class TieredLeague:
         self.sprt_min_pairs = int(sprt_min_pairs)
         self.fast_track_pairs = int(fast_track_pairs)
         self.cut = float(cut)
+        self.no_mutate = bool(no_mutate)
+        self.no_evolve = bool(no_evolve)
         self.sprt_thresh = math.log(self.cut / (1.0 - self.cut))
         self.rng = np.random.default_rng(seed)
 
@@ -1016,73 +1022,75 @@ class TieredLeague:
         self.last_rating = r
 
         changed = False
-        # 1. Retire weak configs strictly within their tier (SPRT fast-cut + bootstrap)
-        for t in self.tiers:
-            act = self.active_in_tier(t)
-            if len(act) <= 2:
-                continue
-            lead_i = r["tier_leaders"][t]
-            leader = r["names"][lead_i]
-            if r["counts"][leader] < self.min_games:
-                continue
-            for n in list(act):
-                if n == leader or len(act) <= 2:
+        if not self.no_evolve:
+            # 1. Retire weak configs strictly within their tier (SPRT fast-cut + bootstrap)
+            for t in self.tiers:
+                act = self.active_in_tier(t)
+                if len(act) <= 2:
                     continue
-                i = r["names"].index(n)
-                llr = r["sprt_llr"][n]
-                npairs = r["sprt_pairs"][n]
-                ptop = float(r["p_tier_top"][i])
-                ng = r["counts"][n]
-                reason = ""
-                if npairs >= self.sprt_min_pairs and llr <= self.sprt_thresh:
-                    reason = (
-                        f"SPRT LLR={llr:.2f}<={self.sprt_thresh:.2f} "
-                        f"({npairs} pairs, elo {r['elo'][i]:.0f} vs {r['elo'][lead_i]:.0f})"
-                    )
-                elif ng >= self.min_games and ptop < self.cut:
-                    reason = (
-                        f"P(tier_top)={ptop:.3f}<{self.cut} "
-                        f"({ng} games, elo {r['elo'][i]:.0f} vs {r['elo'][lead_i]:.0f})"
-                    )
-                if reason:
-                    self.configs[n]["active"] = False
-                    self.configs[n]["retired_reason"] = reason
-                    act.remove(n)
-                    changed = True
-                    self.log(f"retired [t={t}] {n}: {reason}")
+                lead_i = r["tier_leaders"][t]
+                leader = r["names"][lead_i]
+                if r["counts"][leader] < self.min_games:
+                    continue
+                for n in list(act):
+                    if n == leader or len(act) <= 2:
+                        continue
+                    i = r["names"].index(n)
+                    llr = r["sprt_llr"][n]
+                    npairs = r["sprt_pairs"][n]
+                    ptop = float(r["p_tier_top"][i])
+                    ng = r["counts"][n]
+                    reason = ""
+                    if npairs >= self.sprt_min_pairs and llr <= self.sprt_thresh:
+                        reason = (
+                            f"SPRT LLR={llr:.2f}<={self.sprt_thresh:.2f} "
+                            f"({npairs} pairs, elo {r['elo'][i]:.0f} vs {r['elo'][lead_i]:.0f})"
+                        )
+                    elif ng >= self.min_games and ptop < self.cut:
+                        reason = (
+                            f"P(tier_top)={ptop:.3f}<{self.cut} "
+                            f"({ng} games, elo {r['elo'][i]:.0f} vs {r['elo'][lead_i]:.0f})"
+                        )
+                    if reason:
+                        self.configs[n]["active"] = False
+                        self.configs[n]["retired_reason"] = reason
+                        act.remove(n)
+                        changed = True
+                        self.log(f"retired [t={t}] {n}: {reason}")
 
         # 2. Mutate to refill any tier below target pop_per_tier
-        seen = set(self.configs.keys())
-        name_idx = {nm: idx for idx, nm in enumerate(r["names"])}
-        for t in self.tiers:
-            target = self.pop_per_tier[t]
-            act = self.active_in_tier(t)
-            parents = [n for n in act if n in name_idx]
-            if not parents:
-                continue
-            weights = np.array(
-                [float(r["p_tier_top"][name_idx[n]]) + 0.05 for n in parents],
-                dtype=np.float64,
-            )
-            weights /= weights.sum()
-            while len(act) < target:
-                parent_name = str(self.rng.choice(parents, p=weights))
-                child = mutate_spec(
-                    self.configs[parent_name]["spec"], self.methods, seen, self.rng
+        if not self.no_evolve and not self.no_mutate:
+            seen = set(self.configs.keys())
+            name_idx = {nm: idx for idx, nm in enumerate(r["names"])}
+            for t in self.tiers:
+                target = self.pop_per_tier[t]
+                act = self.active_in_tier(t)
+                parents = [n for n in act if n in name_idx]
+                if not parents:
+                    continue
+                weights = np.array(
+                    [float(r["p_tier_top"][name_idx[n]]) + 0.05 for n in parents],
+                    dtype=np.float64,
                 )
-                if child is None:
-                    break
-                cname = child.short_name()
-                seen.add(cname)
-                self.configs[cname] = {
-                    "spec": child,
-                    "active": True,
-                    "parent": parent_name,
-                    "retired_reason": "",
-                }
-                act.append(cname)
-                changed = True
-                self.log(f"mutated [t={t}] {cname} <- {parent_name}")
+                weights /= weights.sum()
+                while len(act) < target:
+                    parent_name = str(self.rng.choice(parents, p=weights))
+                    child = mutate_spec(
+                        self.configs[parent_name]["spec"], self.methods, seen, self.rng
+                    )
+                    if child is None:
+                        break
+                    cname = child.short_name()
+                    seen.add(cname)
+                    self.configs[cname] = {
+                        "spec": child,
+                        "active": True,
+                        "parent": parent_name,
+                        "retired_reason": "",
+                    }
+                    act.append(cname)
+                    changed = True
+                    self.log(f"mutated [t={t}] {cname} <- {parent_name}")
 
         if changed:
             self._save_configs()
@@ -1311,7 +1319,11 @@ def parse_int_list(s: str) -> list[int]:
 def run_league(args: argparse.Namespace) -> None:
     if args.standings:
         lg = TieredLeague(
-            args.standings, tiers=[2000], pop_per_tier=[4], methods=["mmd_team"]
+            args.standings,
+            tiers=[2000],
+            pop_per_tier=[4],
+            methods=["mmd_team"],
+            no_evolve=True,
         )
         lg.tiers = sorted(
             {rec["spec"].tier for rec in lg.configs.values() if rec["spec"].tier > 0}
@@ -1368,6 +1380,8 @@ def run_league(args: argparse.Namespace) -> None:
         sprt_min_pairs=args.sprt_min_pairs,
         fast_track_pairs=args.fast_track_pairs,
         cut=args.cut,
+        no_mutate=args.no_mutate,
+        no_evolve=args.no_evolve,
         seed=args.seed,
     )
     if league.games:
@@ -1409,6 +1423,45 @@ def run_league(args: argparse.Namespace) -> None:
     for pod in pods:
         assign_pod(pod)
 
+    # Split pods into 2 disjoint groups so CPU C++ rollout stepping / NumPy RD
+    # solves for one group overlap with GPU inference for the other.
+    groups = [pods[0::2], pods[1::2]] if len(pods) >= 2 else [pods]
+
+    def _cpu_step_group(
+        group: list[MatchPod], res: dict | None
+    ) -> list[tuple[MatchPod, list[dict]]]:
+        apply_pooled_gpu_results(res)
+        out: list[tuple[MatchPod, list[dict]]] = []
+        for pod in group:
+            if pod.ab is None:
+                continue
+            out.append((pod, pod.advance()))
+        return out
+
+    def _finish_group_updates(
+        updates: list[tuple[MatchPod, list[dict]]], stopping: bool
+    ) -> bool:
+        any_finished_pod = False
+        for pod, new_g in updates:
+            if new_g:
+                league.record_games(new_g)
+            if pod.done:
+                st = pod.harvest_stats()
+                league.record_costs(st)
+                for k in phase_t:
+                    phase_t[k] += st.get(f"t_{k}", 0.0)
+                any_finished_pod = True
+                if not stopping:
+                    assign_pod(pod)
+                else:
+                    pod.ab = pod.ba = None
+        if any_finished_pod:
+            league.update_ratings_and_evolve()
+        return any_finished_pod
+
+    pool = ThreadPoolExecutor(max_workers=1) if len(groups) == 2 else None
+    pending_fut = None
+    g_idx = 0
     try:
         while True:
             now = time.perf_counter()
@@ -1418,36 +1471,36 @@ def run_league(args: argparse.Namespace) -> None:
             )
             stopping = now >= deadline or done_budget
 
-            all_states: list[SearchBatchState] = []
-            for pod in pods:
-                all_states.extend(pod.active_states())
+            grp = groups[g_idx]
+            grp_states: list[SearchBatchState] = []
+            for pod in grp:
+                grp_states.extend(pod.active_states())
 
-            if all_states:
-                run_pooled_gpu_tick(all_states, evaluator)
+            res = run_pooled_gpu_eval(grp_states, evaluator) if grp_states else None
 
             any_finished_pod = False
-            for pod in pods:
-                if pod.ab is None:
-                    continue
-                new_g = pod.advance()
-                if new_g:
-                    league.record_games(new_g)
-                if pod.done:
-                    st = pod.harvest_stats()
-                    league.record_costs(st)
-                    for k in phase_t:
-                        phase_t[k] += st.get(f"t_{k}", 0.0)
-                    any_finished_pod = True
-                    if not stopping:
-                        assign_pod(pod)
-                    else:
-                        pod.ab = pod.ba = None
+            if pending_fut is not None:
+                any_finished_pod |= _finish_group_updates(
+                    pending_fut.result(), stopping
+                )
+                pending_fut = None
 
-            if any_finished_pod:
-                league.update_ratings_and_evolve()
+            if pool is not None:
+                pending_fut = pool.submit(_cpu_step_group, grp, res)
+                g_idx ^= 1
+            else:
+                any_finished_pod |= _finish_group_updates(
+                    _cpu_step_group(grp, res), stopping
+                )
 
-            if stopping and all(p.done for p in pods):
-                break
+            if stopping:
+                if pending_fut is not None:
+                    any_finished_pod |= _finish_group_updates(
+                        pending_fut.result(), True
+                    )
+                    pending_fut = None
+                if all(p.done for p in pods):
+                    break
 
             now = time.perf_counter()
             if any_finished_pod or (now - t_last_report >= args.report_every):
@@ -1476,6 +1529,11 @@ def run_league(args: argparse.Namespace) -> None:
                     t_last_report = now
     except KeyboardInterrupt:
         league.log("interrupted by user; saving final standings")
+    finally:
+        if pending_fut is not None:
+            pending_fut.result()
+        if pool is not None:
+            pool.shutdown(wait=True)
 
     league.update_ratings_and_evolve()
     league._save_configs()
@@ -1543,6 +1601,16 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--sprt_min_pairs", type=int, default=6)
     ap.add_argument("--fast_track_pairs", type=int, default=10)
     ap.add_argument("--cut", type=float, default=0.05)
+    ap.add_argument(
+        "--no_mutate",
+        action="store_true",
+        help="Allow SPRT/bootstrap retirement but do not spawn mutated children",
+    )
+    ap.add_argument(
+        "--no_evolve",
+        action="store_true",
+        help="Fixed roster: disable both retirement and mutation",
+    )
     ap.add_argument(
         "--hours", type=float, default=0.0, help="Stop after N hours (0=forever)"
     )

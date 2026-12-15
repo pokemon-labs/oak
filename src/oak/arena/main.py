@@ -31,6 +31,7 @@ from oak.nn.rby5_native import (
     ACTIONS,
     Rby5NativeEvaluator,
     check_gpu,
+    clip_policy_np,
     load as load_net,
     make_synthetic_obs,
 )
@@ -64,11 +65,13 @@ def info_line(
         d["win"] = round(float(np.clip(win, 0.0, 1.0)), 4)
     if policy:
         top = sorted(policy.items(), key=lambda kv: -kv[1])[:INFO_POLICY]
-        pol = {
-            k: round(float(np.clip(v, 0.0, 1.0)), 4)
-            for k, v in top
-            if math.isfinite(float(v)) and v > 1e-4
-        }
+        pol: dict[str, float] = {}
+        for k, v in top:
+            if not math.isfinite(float(v)) or v <= 0.0:
+                continue
+            rv = round(float(np.clip(v, 0.0, 1.0)), 4)
+            if rv > 0.0:
+                pol[k] = rv
         if pol:
             d["policy"] = pol
     if nodes is not None and int(nodes) >= 0:
@@ -189,10 +192,17 @@ class Bot:
         evaluator: Rby5NativeEvaluator,
         search: Rby5NativeSearch | None,
         budget_ctrl: BudgetController | None,
+        *,
+        temp: float = 1.0,
+        clip: float = 1.0,
+        greedy: bool = False,
     ):
         self.eval = evaluator
         self.search = search
         self.budget_ctrl = budget_ctrl
+        self.temp = float(temp)
+        self.clip = float(clip)
+        self.greedy = bool(greedy)
         self.client = oak_env.Client()
         self.buffer: list[str] = []
         self.request: str | None = None
@@ -306,14 +316,24 @@ class Bot:
                     return
                 if self.client.n == 1:
                     obs = self.client.rby5_obs()
-                    leg = np.flatnonzero(obs["legal"][0])
+                    legal = obs["legal"].astype(bool)
+                    leg = np.flatnonzero(legal[0])
                     if len(leg):
                         a = int(leg[0])
                         cmd = bare(self.client.choice_action(a))
                         if cmd in self.refused:
                             log("the one choice was refused: default")
                             return self.send_default()
-                        return self.choose(a, cmd)
+                        info = None
+                        try:
+                            _, _, v_net = self.eval.eval_policy_value(
+                                obs["u8"], obs["i16"], legal
+                            )
+                            win = 0.5 * (1.0 + float(v_net[0]))
+                            info = info_line(win, {cmd: 1.0}, None, None)
+                        except Exception as e:  # noqa: BLE001
+                            log("no /info (forced):", repr(e))
+                        return self.choose(a, cmd, info)
                 return self.decide()
             except Exception as e:  # noqa: BLE001
                 self.fail("request", e)
@@ -338,9 +358,13 @@ class Bot:
         legal = obs["legal"].astype(bool)
 
         _, p_net, v_net = self.eval.eval_policy_value(u8, i16, legal)
-        pol = p_net[0]
+        pol = clip_policy_np(p_net[0], legal[0], self.clip, temp=self.temp)
         v_val = float(v_net[0])
-        pick = int(self.rng.choice(ACTIONS, p=pol / pol.sum()))
+        pick = (
+            int(np.argmax(pol))
+            if self.greedy
+            else int(self.rng.choice(ACTIONS, p=pol / pol.sum()))
+        )
         how = "net"
         nodes, nps = None, None
         left = self.left
@@ -354,11 +378,10 @@ class Bot:
             tic = time.monotonic()
             net0 = dict(self.eval.net.timing)
             try:
-                sp, spol, _sq, sv = self.search.search_client(c, budget=budget)
-                pick, pol, v_val, how = (
+                sp, spol, _sq, _sv = self.search.search_client(c, budget=budget)
+                pick, pol, how = (
                     sp,
                     spol,
-                    sv,
                     f"{self.search.cfg.algo}:b{budget}",
                 )
                 nodes = self.search.last_rollouts
@@ -480,6 +503,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--types-b", type=int, default=3)
     p.add_argument("--floor", type=float, default=0.25)
     p.add_argument("--shrink", type=float, default=1.0)
+    p.add_argument(
+        "--temp",
+        type=float,
+        default=1.0,
+        help="Sampling temperature applied before --clip (<=0 for argmax)",
+    )
+    p.add_argument(
+        "--clip",
+        type=float,
+        default=1.0,
+        help="Zero actions with prob < clip / k before sampling (0=off, 1=uniform)",
+    )
+    p.add_argument(
+        "--rollout-temp",
+        type=float,
+        default=1.0,
+        help="Rollout sampling temperature applied before --rollout-clip",
+    )
+    p.add_argument(
+        "--rollout-clip",
+        type=float,
+        default=0.0,
+        help="Zero rollout actions with prob < rollout_clip / k (0=off, 1=uniform)",
+    )
     p.add_argument("--greedy", action="store_true")
 
     # Adaptive budget awareness (e.g. --budget-tiers 2044,4088,8177,16355 --target-sec 8.0)
@@ -564,6 +611,10 @@ def main(argv: list[str] | None = None) -> int:
             ix_gamma=args.ix_gamma,
             init_from_net=not args.rd_init_uniform,
             use_avg=not args.rd_last,
+            temp=args.temp,
+            clip=args.clip,
+            rollout_temp=args.rollout_temp,
+            rollout_clip=args.rollout_clip,
             greedy=args.greedy,
             act_rows=args.act_rows,
         )
@@ -581,7 +632,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         log(
             f"search: algo={cfg.algo} d={cfg.depth} r={cfg.rounds} b={cfg.budget} "
-            f"types={cfg.types_a}x{cfg.types_b} tiers={tiers or 'fixed'} target_s={args.target_sec}"
+            f"types={cfg.types_a}x{cfg.types_b} temp={cfg.temp} clip={cfg.clip} "
+            f"rtemp={cfg.rollout_temp} rclip={cfg.rollout_clip} "
+            f"tiers={tiers or 'fixed'} target_s={args.target_sec}"
         )
 
     # Quick warmup + throughput probe (seeds BudgetController before Turn 1
@@ -589,11 +642,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         wb = min(256, args.act_rows)
         wu8, wi16, wleg = make_synthetic_obs(wb, seed=99)
-        evaluator.sample_actions(wu8, wi16, wleg, seed=1)
+        evaluator.sample_actions(
+            wu8, wi16, wleg, seed=1, clip=args.rollout_clip, temp=args.rollout_temp
+        )
         evaluator.eval_values(wu8, wi16, wleg)
         net.reset_timing()
         tw0 = time.perf_counter()
-        evaluator.sample_actions(wu8, wi16, wleg, seed=2)
+        evaluator.sample_actions(
+            wu8, wi16, wleg, seed=2, clip=args.rollout_clip, temp=args.rollout_temp
+        )
         tw1 = time.perf_counter()
         evaluator.eval_values(wu8, wi16, wleg)
         tw2 = time.perf_counter()
@@ -614,7 +671,14 @@ def main(argv: list[str] | None = None) -> int:
     log(f"loaded in {time.monotonic() - t0:.2f} s; cfg={net.config}")
     send("/ready")
 
-    bot = Bot(evaluator, search, budget_ctrl)
+    bot = Bot(
+        evaluator,
+        search,
+        budget_ctrl,
+        temp=args.temp,
+        clip=args.clip,
+        greedy=args.greedy,
+    )
     lines = Lines()
     try:
         while True:

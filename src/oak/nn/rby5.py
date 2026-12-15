@@ -165,6 +165,28 @@ class SwiGLUBlock(nn.Module):
         a, b = self.w12(self.norm2(c)).chunk(2, dim=-1)
         return (c + self.w3(F.silu(a) * b))[:, 0]
 
+    def forward_policy_only(self, x: torch.Tensor) -> torch.Tensor:
+        """Final-layer fast path for `policy_only=True`: computes tokens 1..12 only."""
+        B, T, D = x.shape
+        h = self.norm1(x)
+        q = F.linear(h[:, 1:13], self.qkv.weight[:D])
+        k, v = F.linear(h, self.qkv.weight[D:]).chunk(2, dim=-1)
+        q = q.view(B, 12, self.heads, self.d_head).transpose(1, 2)
+        k = k.view(B, T, self.heads, self.d_head).transpose(1, 2)
+        v = v.view(B, T, self.heads, self.d_head).transpose(1, 2)
+        if q.is_cuda:
+            with sdpa_kernel(_CUDA_SDPA_BACKENDS):
+                attn = F.scaled_dot_product_attention(
+                    q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False
+                )
+        else:
+            attn = F.scaled_dot_product_attention(
+                q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False
+            )
+        p = x[:, 1:13] + self.proj(attn.transpose(1, 2).reshape(B, 12, D))
+        a, b = self.w12(self.norm2(p)).chunk(2, dim=-1)
+        return p + self.w3(F.silu(a) * b)
+
 
 class Rby5Net(nn.Module):
     def __init__(self, c: Rby5Config = Rby5Config()):
@@ -475,11 +497,14 @@ class Rby5Net(nn.Module):
         with_q: bool = False,
         taken_action: torch.Tensor | None = None,
         value_only: bool = False,
+        policy_only: bool = False,
     ):
         """Forward pass over `[B, 18, d]`.
 
         - `value_only=True`: returns `value_logits` `[B, 3]` (float32), skipping
           both Policy and Q heads and computing only token 0 in the last block.
+        - `policy_only=True`: returns `policy_logits` `[B, 9]` (float32), skipping
+          Value and Q heads and computing only tokens 1..12 in the last block.
         - `with_q=False`: returns `(policy_logits [B, 9], value_logits [B, 3])`.
         - `with_q=True, taken_action=None` (rollout): returns
           `(policy_logits [B, 9], value_logits [B, 3], q_all [B, 9])`.
@@ -492,6 +517,21 @@ class Rby5Net(nn.Module):
                 x = block(x)
             cls = self.final_norm(self.blocks[-1].forward_cls_only(x))
             return self.value_head(cls).float()
+
+        if policy_only:
+            for block in self.blocks[:-1]:
+                x = block(x)
+            hp = self.final_norm(self.blocks[-1].forward_policy_only(x))
+            field = hp[:, 0]
+            our_moves = hp[:, 1:5]
+            our_active = hp[:, 5]
+            our_bench = hp[:, 6:11]
+            foe_active = hp[:, 11]
+            q = self.policy_q(torch.cat([our_active, foe_active, field], dim=-1))
+            K = torch.cat([self.key_move(our_moves), self.key_switch(our_bench)], dim=1)
+            return (
+                torch.einsum("bd,bad->ba", q, K).float() * self.inv_sqrt_d
+            ).masked_fill(~legal_mask, float("-inf"))
 
         for block in self.blocks:
             x = block(x)

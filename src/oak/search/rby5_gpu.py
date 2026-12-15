@@ -73,6 +73,39 @@ def _softmax_masked(logits: np.ndarray, legal: np.ndarray) -> np.ndarray:
     return e / np.maximum(e.sum(axis=-1, keepdims=True), 1e-300)
 
 
+def apply_temp_clip_np(
+    p: np.ndarray, legal: np.ndarray, clip: float, temp: float = 1.0
+) -> np.ndarray:
+    """Apply temperature `temp`, then zero legal actions with `p < clip / k` and renormalize."""
+    leg = np.asarray(legal, dtype=bool)
+    out = np.where(leg, np.maximum(np.asarray(p, dtype=np.float64), 0.0), 0.0)
+    s = out.sum(axis=-1, keepdims=True)
+    out = np.where(s > 0.0, out / np.maximum(s, 1e-300), 0.0)
+    t = float(temp)
+    if t <= 0.0:
+        mx = np.max(np.where(leg, out, -1.0), axis=-1, keepdims=True)
+        out = np.where(leg & (out >= mx), 1.0, 0.0)
+        s = out.sum(axis=-1, keepdims=True)
+        out = np.where(s > 0.0, out / np.maximum(s, 1e-300), 0.0)
+    elif t != 1.0:
+        pos = leg & (out > 0.0)
+        lp = np.where(pos, np.log(np.maximum(out, 1e-300)) / t, -np.inf)
+        mx = np.max(lp, axis=-1, keepdims=True)
+        mx = np.where(np.isfinite(mx), mx, 0.0)
+        e = np.where(pos, np.exp(lp - mx), 0.0)
+        s = e.sum(axis=-1, keepdims=True)
+        out = np.where(s > 0.0, e / np.maximum(s, 1e-300), 0.0)
+    c = float(clip)
+    if c > 0.0:
+        k = np.maximum(leg.sum(axis=-1, keepdims=True), 1)
+        mx = np.max(out, axis=-1, keepdims=True)
+        thr = np.minimum(c / k, mx)
+        out = np.where(leg & (out >= thr), out, 0.0)
+        s = out.sum(axis=-1, keepdims=True)
+        out = np.where(s > 0.0, out / np.maximum(s, 1e-300), 0.0)
+    return out
+
+
 def bayes_nash_rd_batch(
     Q: np.ndarray,
     w1: np.ndarray,
@@ -310,10 +343,10 @@ class Rby5Evaluator:
         graphs: bool = False,
         gumbel: bool | None = None,
     ):
-        self.net = net.eval()
         self.dev = torch.device(device)
         self.cuda = self.dev.type == "cuda"
         self.amp = amp and self.cuda
+        self.net = net.eval().to(torch.bfloat16) if self.amp else net.eval()
         self.act_rows = max(64, int(act_rows))
         self.use_compile = self.cuda if compile is None else bool(compile)
         self.graphs = bool(graphs) and self.cuda
@@ -352,10 +385,14 @@ class Rby5Evaluator:
         self._pin_lp = torch.empty(
             (C, ACTIONS), dtype=torch.float32, pin_memory=self.cuda
         )
+        self._pin_temp = torch.ones((C, 1), dtype=torch.float32, pin_memory=self.cuda)
+        self._pin_clip = torch.zeros((C, 1), dtype=torch.float32, pin_memory=self.cuda)
 
         self._dev_u8 = torch.empty((C, U8_FIELDS), dtype=torch.uint8, device=self.dev)
         self._dev_i16 = torch.empty((C, I16_FIELDS), dtype=torch.int16, device=self.dev)
         self._dev_legal = torch.empty((C, ACTIONS), dtype=torch.bool, device=self.dev)
+        self._dev_temp = torch.ones((C, 1), dtype=torch.float32, device=self.dev)
+        self._dev_clip = torch.zeros((C, 1), dtype=torch.float32, device=self.dev)
 
         self._graph_pool = torch.cuda.graph_pool_handle() if self.graphs else None
         self._sample_graphs: dict[int, tuple[torch.cuda.CUDAGraph, torch.Tensor]] = {}
@@ -379,20 +416,48 @@ class Rby5Evaluator:
             enabled=self.amp,
             cache_enabled=False,
         ):
-            logits, _ = self.net(u8, i16, legal, with_q=False)
+            logits = self.net(u8, i16, legal, policy_only=True)
         _, safe_lp, p = safe_policy_probs(logits, legal)
         return safe_lp, p
 
     def _sample_eager(
-        self, u8: torch.Tensor, i16: torch.Tensor, legal: torch.Tensor
+        self,
+        u8: torch.Tensor,
+        i16: torch.Tensor,
+        legal: torch.Tensor,
+        temp: torch.Tensor,
+        clip: torch.Tensor,
     ) -> torch.Tensor:
-        safe_lp, p = self._policy_eager(u8, i16, legal)
+        safe_lp, _ = self._policy_eager(u8, i16, legal)
+        inv_t = torch.where(
+            temp > 0.0, 1.0 / temp.clamp(min=1e-6), torch.zeros_like(temp)
+        )
+        scaled_lp = torch.where(legal, safe_lp * inv_t, float("-inf"))
+        mx = scaled_lp.max(dim=-1, keepdim=True).values
+        mx = torch.where(torch.isfinite(mx), mx, torch.zeros_like(mx))
+        shifted = torch.where(legal, scaled_lp - mx, float("-inf"))
+        e = torch.where(legal, torch.exp(shifted), torch.zeros_like(shifted))
+        p = e / e.sum(dim=-1, keepdim=True).clamp(min=1e-30)
+        k = legal.sum(dim=-1, keepdim=True).to(p.dtype).clamp(min=1.0)
+        p_max = p.max(dim=-1, keepdim=True).values
+        thr = torch.minimum(clip / k, p_max)
+        keep = legal & (p >= thr)
         if self.gumbel:
             u = torch.rand_like(safe_lp).clamp_(1e-10, 1.0 - 1e-7)
             gumbel = -torch.log(-torch.log(u))
-            scores = torch.where(legal, safe_lp + gumbel, float("-inf"))
+            scores = torch.where(
+                temp <= 0.0,
+                torch.where(legal, safe_lp, float("-inf")),
+                torch.where(keep, shifted + gumbel, float("-inf")),
+            )
             return scores.argmax(dim=-1).to(torch.uint8)
-        return torch.multinomial(p, 1).squeeze(-1).to(torch.uint8)
+        p_clip = torch.where(keep, p, torch.zeros_like(p))
+        p_clip = p_clip / p_clip.sum(dim=-1, keepdim=True).clamp(min=1e-30)
+        picks = torch.multinomial(p_clip, 1).squeeze(-1).to(torch.uint8)
+        greedy_picks = (
+            torch.where(legal, safe_lp, float("-inf")).argmax(dim=-1).to(torch.uint8)
+        )
+        return torch.where(temp.squeeze(-1) <= 0.0, greedy_picks, picks)
 
     def _value_eager(
         self, u8: torch.Tensor, i16: torch.Tensor, legal: torch.Tensor
@@ -431,6 +496,34 @@ class Rby5Evaluator:
         self._dev_legal[:rows].copy_(self._pin_legal[:rows], non_blocking=self.cuda)
         return self._dev_u8[:rows], self._dev_i16[:rows], self._dev_legal[:rows]
 
+    def _stage_sample_params(
+        self,
+        temp: float | np.ndarray,
+        clip: float | np.ndarray,
+        n: int,
+        pad_to: int | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        rows = pad_to if (pad_to is not None and pad_to > n) else n
+        if np.ndim(temp) == 0:
+            self._pin_temp[:rows].fill_(float(temp))
+        else:
+            self._pin_temp[:n, 0].copy_(
+                torch.from_numpy(np.ascontiguousarray(temp, dtype=np.float32))
+            )
+            if rows > n:
+                self._pin_temp[n:rows] = self._pin_temp[:1]
+        if np.ndim(clip) == 0:
+            self._pin_clip[:rows].fill_(float(clip))
+        else:
+            self._pin_clip[:n, 0].copy_(
+                torch.from_numpy(np.ascontiguousarray(clip, dtype=np.float32))
+            )
+            if rows > n:
+                self._pin_clip[n:rows] = self._pin_clip[:1]
+        self._dev_temp[:rows].copy_(self._pin_temp[:rows], non_blocking=self.cuda)
+        self._dev_clip[:rows].copy_(self._pin_clip[:rows], non_blocking=self.cuda)
+        return self._dev_temp[:rows], self._dev_clip[:rows]
+
     def _run_sample_graph(self, rows: int) -> torch.Tensor:
         entry = self._sample_graphs.get(rows)
         if entry is None:
@@ -443,6 +536,8 @@ class Rby5Evaluator:
                         self._dev_u8[:rows],
                         self._dev_i16[:rows],
                         self._dev_legal[:rows],
+                        self._dev_temp[:rows],
+                        self._dev_clip[:rows],
                     )
             torch.cuda.current_stream().wait_stream(s)
             g = torch.cuda.CUDAGraph()
@@ -457,6 +552,8 @@ class Rby5Evaluator:
                         self._dev_u8[:rows],
                         self._dev_i16[:rows],
                         self._dev_legal[:rows],
+                        self._dev_temp[:rows],
+                        self._dev_clip[:rows],
                     )
                 )
             self._sample_graphs[rows] = (g, out_buf)
@@ -532,17 +629,26 @@ class Rby5Evaluator:
         legal: np.ndarray,
         *,
         greedy: bool = False,
+        clip: float | np.ndarray = 0.0,
+        temp: float | np.ndarray = 1.0,
     ) -> np.ndarray:
-        """Returns sampled (or greedy) fixed action indices `[D]` uint8 in `0..8`."""
+        """Returns sampled (or greedy) fixed action indices `[D]` uint8 in `0..8`.
+
+        `temp` is applied before `clip`; both may be scalars or `[D]` float arrays.
+        """
         D = len(u8)
         if D == 0:
             return np.zeros((0,), dtype=np.uint8)
         t0 = time.perf_counter()
         out = np.empty((D,), dtype=np.uint8)
         step = self.act_rows
+        temp_arr = None if np.ndim(temp) == 0 else np.asarray(temp, dtype=np.float32)
+        clip_arr = None if np.ndim(clip) == 0 else np.asarray(clip, dtype=np.float32)
         for i in range(0, D, step):
             sl = slice(i, min(i + step, D))
             n = sl.stop - sl.start
+            t_sl = temp if temp_arr is None else temp_arr[sl]
+            c_sl = clip if clip_arr is None else clip_arr[sl]
             if greedy:
                 u, x, m = self._stage_inputs(u8[sl], i16[sl], legal[sl])
                 safe_lp, _ = self._policy_fn(u, x, m)
@@ -554,10 +660,12 @@ class Rby5Evaluator:
             elif self.graphs:
                 rows = self._bucket(n)
                 self._stage_inputs(u8[sl], i16[sl], legal[sl], pad_to=rows)
+                self._stage_sample_params(t_sl, c_sl, n, pad_to=rows)
                 picks = self._run_sample_graph(rows)[:n]
             else:
                 u, x, m = self._stage_inputs(u8[sl], i16[sl], legal[sl])
-                picks = self._sample_fn(u, x, m)
+                t_dev, c_dev = self._stage_sample_params(t_sl, c_sl, n)
+                picks = self._sample_fn(u, x, m, t_dev, c_dev)
             self._pin_pick[:n].copy_(picks, non_blocking=self.cuda)
             if self.cuda:
                 torch.cuda.current_stream().synchronize()
@@ -636,6 +744,11 @@ class SearchSpec:
     use_avg: bool = True
     # Vanilla MMD params
     reps: int = 2
+    # Sampling shaping (temp applied before clip)
+    temp: float = 1.0
+    clip: float = 0.0
+    rollout_temp: float = 1.0
+    rollout_clip: float = 0.0
 
     def nominal_infs(self) -> int:
         if self.method == "plain":
@@ -652,13 +765,23 @@ class SearchSpec:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
     def short_name(self) -> str:
+        suf = ""
+        if self.temp != 1.0:
+            suf += f"_T{self.temp:g}"
+        if self.clip > 0.0:
+            suf += f"_cl{self.clip:g}"
+        if self.method != "plain":
+            if self.rollout_temp != 1.0:
+                suf += f"_rT{self.rollout_temp:g}"
+            if self.rollout_clip > 0.0:
+                suf += f"_rcl{self.rollout_clip:g}"
         if self.method == "plain":
-            return "plain"
+            return f"plain{suf}"
         t_str = f"t{self.tier // 1000}k" if self.tier % 1000 == 0 else f"t{self.tier}"
         if self.method == "mmd_vanilla":
             return (
                 f"{t_str}_van_d{self.depth}b{self.budget}"
-                f"_a{self.alpha:g}_bt{self.beta:g}"
+                f"_a{self.alpha:g}_bt{self.beta:g}{suf}"
             )
         base = (
             f"{t_str}_{self.method}_d{self.depth}r{self.rounds}b{self.budget}"
@@ -666,16 +789,19 @@ class SearchSpec:
         )
         if self.method in ("mmd_team", "mmd_pair"):
             fb = "" if self.foe_beta < 0 else f"_fb{self.foe_beta:g}"
-            return f"{base}_sh{self.shrink:g}_a{self.alpha:g}_bt{self.beta:g}{fb}"
+            return f"{base}_sh{self.shrink:g}_a{self.alpha:g}_bt{self.beta:g}{fb}{suf}"
         if self.method == "rd_mat":
             dec = "" if self.lr_decay == 1.0 else f"_dc{self.lr_decay:g}"
             avg = "" if self.use_avg else "_last"
             ini = "" if self.init_from_net else "_unif"
-            return f"{base}_sh{self.shrink:g}_it{self.rd_iters}_lr{self.lr:g}{dec}{avg}{ini}"
+            return (
+                f"{base}_sh{self.shrink:g}_it{self.rd_iters}"
+                f"_lr{self.lr:g}{dec}{avg}{ini}{suf}"
+            )
         # rd_samp
         dec = "" if self.lr_decay == 1.0 else f"_dc{self.lr_decay:g}"
         avg = "" if self.use_avg else "_last"
-        return f"{base}_lr{self.lr:g}_ix{self.ix_gamma:g}{dec}{avg}"
+        return f"{base}_lr{self.lr:g}_ix{self.ix_gamma:g}{dec}{avg}{suf}"
 
 
 def budget_for_tier(
@@ -924,6 +1050,7 @@ class SearchBatchState:
             q = self.r.q(i)
             x = (q + s.alpha * rho[i] + s.beta * self._vanilla_root_lp[i]) / lam
             p = _softmax_masked(x, self.root_legal[i])
+            p = apply_temp_clip_np(p, self.root_legal[i], s.clip, temp=s.temp)
             if self.greedy:
                 picks[i] = int(np.where(self.root_legal[i], x, -np.inf).argmax())
             else:
@@ -1162,6 +1289,7 @@ class SearchBatchState:
                 probs[i] = self.root_legal[i] / np.maximum(
                     self.root_legal[i].sum(), 1.0
                 )
+        probs = apply_temp_clip_np(probs, self.root_legal, s.clip, temp=s.temp)
         if self.greedy:
             self.picks = (
                 np.where(self.root_legal, probs, -1.0).argmax(axis=-1).astype(np.uint8)
@@ -1172,14 +1300,13 @@ class SearchBatchState:
         self.phase = "DONE"
 
 
-def run_pooled_gpu_tick(
+def run_pooled_gpu_eval(
     states: list[SearchBatchState], evaluator: Rby5Evaluator
-) -> bool:
-    """Executes ONE unified GPU batch across all active `SearchBatchState`s.
+) -> dict | None:
+    """Runs ONLY the GPU forward passes for all pending `states` (no CPU stepping).
 
-    Merges all pending root policy evals, all pending rollout/plain policy
-    samples, and all pending leaf value evals across heterogeneous configs into
-    at most one batched GPU call per kind. Returns True if any work was done.
+    Pair with `apply_pooled_gpu_results` on a worker thread to overlap CPU
+    rollout stepping / NumPy RD solves with the next group's GPU batch.
     """
     logp_items: list[tuple[SearchBatchState, np.ndarray, np.ndarray, np.ndarray]] = []
     samp_items: list[
@@ -1202,9 +1329,9 @@ def run_pooled_gpu_tick(
             leaf_items.append((st, *req_v))
 
     if not logp_items and not samp_items and not leaf_items:
-        return False
+        return None
 
-    # 1. Root policy log-probs
+    logp_out: list[tuple[SearchBatchState, np.ndarray]] = []
     if logp_items:
         u8 = np.concatenate([x[1] for x in logp_items], axis=0)
         i16 = np.concatenate([x[2] for x in logp_items], axis=0)
@@ -1213,38 +1340,54 @@ def run_pooled_gpu_tick(
         off = 0
         for st, u, _, _ in logp_items:
             n = len(u)
-            st.feed_policy_logp(lps[off : off + n])
+            logp_out.append((st, lps[off : off + n]))
             off += n
 
-    # 2. Policy samples (plain + rollout acts)
+    plain_out: list[tuple[SearchBatchState, np.ndarray]] = []
     roll_picks: dict[int, np.ndarray] = {}
     if samp_items:
-        # Separate greedy plain items if any (rare, usually False)
         u8 = np.concatenate([x[2] for x in samp_items], axis=0)
         i16 = np.concatenate([x[3] for x in samp_items], axis=0)
         leg = np.concatenate([x[4] for x in samp_items], axis=0)
-        picks = evaluator.sample_actions(u8, i16, leg, greedy=False)
+        temps = np.concatenate(
+            [
+                np.full(
+                    len(u),
+                    (
+                        (0.0 if st.greedy else st.spec.temp)
+                        if ph == "PLAIN"
+                        else st.spec.rollout_temp
+                    ),
+                    dtype=np.float32,
+                )
+                for st, ph, u, _, _ in samp_items
+            ],
+            axis=0,
+        )
+        clips = np.concatenate(
+            [
+                np.full(
+                    len(u),
+                    st.spec.clip if ph == "PLAIN" else st.spec.rollout_clip,
+                    dtype=np.float32,
+                )
+                for st, ph, u, _, _ in samp_items
+            ],
+            axis=0,
+        )
+        picks = evaluator.sample_actions(
+            u8, i16, leg, greedy=False, clip=clips, temp=temps
+        )
         off = 0
         for st, ph, u, _, _ in samp_items:
             n = len(u)
             sl = picks[off : off + n]
             off += n
             if ph == "PLAIN":
-                if st.greedy:
-                    # Fallback to greedy eval if requested
-                    lp = evaluator.eval_policy_logp(
-                        u, st._plain_obs[1], st._plain_obs[2]
-                    )
-                    sl = (
-                        np.where(st._plain_obs[2], lp, -np.inf)
-                        .argmax(axis=-1)
-                        .astype(np.uint8)
-                    )
-                st.feed_plain_picks(sl)
+                plain_out.append((st, sl))
             else:
                 roll_picks[id(st)] = sl
 
-    # 3. Leaf value evals
     roll_vals: dict[int, np.ndarray] = {}
     if leaf_items:
         u8 = np.concatenate([x[1] for x in leaf_items], axis=0)
@@ -1257,14 +1400,43 @@ def run_pooled_gpu_tick(
             roll_vals[id(st)] = vals[off : off + n]
             off += n
 
-    # 4. Step all rollout states that received picks and/or leaf values
+    return {
+        "states": states,
+        "logp_out": logp_out,
+        "plain_out": plain_out,
+        "roll_picks": roll_picks,
+        "roll_vals": roll_vals,
+    }
+
+
+def apply_pooled_gpu_results(res: dict | None) -> bool:
+    """Applies GPU outputs to `SearchBatchState`s (CPU-only: C++ rollouts + RD/MMD solve)."""
+    if res is None:
+        return False
+    for st, lp in res["logp_out"]:
+        st.feed_policy_logp(lp)
+    for st, sl in res["plain_out"]:
+        st.feed_plain_picks(sl)
+    roll_picks = res["roll_picks"]
+    roll_vals = res["roll_vals"]
     fed_ids = set(roll_picks) | set(roll_vals)
     if fed_ids:
         seen = set()
-        for st in states:
+        for st in res["states"]:
             sid = id(st)
             if sid in fed_ids and sid not in seen:
                 seen.add(sid)
                 st.feed_rollout(roll_picks.get(sid), roll_vals.get(sid))
-
     return True
+
+
+def run_pooled_gpu_tick(
+    states: list[SearchBatchState], evaluator: Rby5Evaluator
+) -> bool:
+    """Executes ONE unified GPU batch across all active `SearchBatchState`s.
+
+    Merges all pending root policy evals, all pending rollout/plain policy
+    samples, and all pending leaf value evals across heterogeneous configs into
+    at most one batched GPU call per kind. Returns True if any work was done.
+    """
+    return apply_pooled_gpu_results(run_pooled_gpu_eval(states, evaluator))
